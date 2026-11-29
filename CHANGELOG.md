@@ -20,6 +20,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 - Generate and validate numbered documentation indexes consistently with the adopted repository format while keeping trusted-base checks read-only.
 - Reject zero page sizes and page limits in Resource Type Catalogs before contacting the Target.
 - Reject invalid frontmatter document filenames when loading Resource Type Catalogs, before a projection tries to use a directory as its document.
+- Keep the configured Git Application Source and its usable cache when a replacement fails to clone or validate.
 
 ### Added
 

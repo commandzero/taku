@@ -79,7 +79,10 @@ fn journal_write_failure_requires_an_explicit_new_plan_even_with_a_current_cache
 fn batch_journal_failure_blocks_replay_for_every_member() {
     let fake = Fake::start(None);
     let project = setup(&fake, false, false);
-    configure_batch_write(&project);
+    configure_light_upsert(
+        &project,
+        "path: /light, cardinality: many, bundle: {shape: list, format: json}, retry_safe: false",
+    );
     let args = push_args(&["es", "light"]);
 
     obstruct_persistence(&fake, &project, JOURNAL_STAGING);
@@ -191,6 +194,29 @@ fn malformed_successful_write_response_blocks_replay_and_keeps_independent_succe
 }
 
 #[test]
+fn unmappable_resource_count_preserves_observed_state_and_blocks_replay() {
+    for response in [
+        "",
+        "{\"name\":\"l1\",\"value\":1}\n{\"name\":\"l1\",\"value\":2}\n",
+    ] {
+        let fake = Fake::start(None);
+        let project = setup(&fake, false, false);
+        configure_light_upsert(
+            &project,
+            r#"path: "/light/{id}", response: resource, unbundle: ndjson, retry_safe: false"#,
+        );
+        let args = push_args(&["es", "light", "l1"]);
+        let before = fs::read(project.path().join(CACHE)).unwrap();
+        *fake.metrics.successful_put_body_once.lock().unwrap() = Some(response.into());
+
+        assert_persistence_failure(&project, &args, 1);
+        assert_eq!(fs::read(project.path().join(CACHE)).unwrap(), before);
+        assert_replay_blocked(&fake, &project, &args, &["es/-/light/l1:write"]);
+        assert_eq!(fake.metrics.counts.lock().unwrap()["PUT /light/l1"], 1);
+    }
+}
+
+#[test]
 fn already_absent_delete_reports_journal_failure_without_sending_delete() {
     let fake = Fake::start(Some("/dependent/d1"));
     let project = setup(&fake, true, true);
@@ -254,13 +280,13 @@ fn assert_replay_blocked(fake: &Fake, project: &TempDir, args: &[&str], keys: &[
     assert_eq!(*fake.metrics.counts.lock().unwrap(), before);
 }
 
-fn configure_batch_write(project: &TempDir) {
+fn configure_light_upsert(project: &TempDir, options: &str) {
     let path = project
         .path()
         .join(".taku/applications/elasticsearch/version-9.yaml");
     let definition = fs::read_to_string(&path).unwrap().replace(
         r#"path: "/light/{id}", response: resource, retry_safe: false"#,
-        "path: /light, cardinality: many, bundle: {shape: list, format: json}, retry_safe: false",
+        options,
     );
     fs::write(path, definition).unwrap();
     fs::remove_file(project.path().join(CACHE)).unwrap();

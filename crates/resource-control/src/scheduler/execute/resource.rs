@@ -8,7 +8,7 @@ use crate::scheduler::storage::sync_resource;
 use crate::transport::{
     INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute, outbound, remove_pointer,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 struct ResourceResponse<'a> {
@@ -37,16 +37,7 @@ impl Executor<'_> {
     }
 
     fn persist_write(&self, task: &PreparedResource, mut values: Vec<Value>) -> Result<()> {
-        let response_guard = values
-            .first()
-            .and_then(|value| pointer_string(value, INTERNAL_GUARD_POINTER));
-        for value in &mut values {
-            remove_pointer(value, INTERNAL_GUARD_POINTER)?;
-        }
-        let response = single_response(task, &values).map(|value| ResourceResponse {
-            value,
-            guard: response_guard,
-        });
+        let response = single_response(task, &mut values)?;
         let _guard = self.persistence.lock().unwrap();
         if task.item.pending {
             self.persist_create(task, response.context("Create did not return a Resource")?)
@@ -111,11 +102,19 @@ fn request(executor: &Executor<'_>, task: &PreparedResource) -> Result<RemoteRes
     )
 }
 
-fn single_response<'a>(task: &PreparedResource, values: &'a [Value]) -> Option<&'a Value> {
-    match values {
-        [value] if task.operation.consumes_response_body() => Some(value),
-        _ => None,
+fn single_response<'a>(
+    task: &PreparedResource,
+    values: &'a mut [Value],
+) -> Result<Option<ResourceResponse<'a>>> {
+    if !task.operation.consumes_response_body() {
+        return Ok(None);
     }
+    let [value] = values else {
+        bail!("mutation response must contain exactly one Resource");
+    };
+    let guard = pointer_string(value, INTERNAL_GUARD_POINTER);
+    remove_pointer(value, INTERNAL_GUARD_POINTER)?;
+    Ok(Some(ResourceResponse { value, guard }))
 }
 
 fn update_observation(

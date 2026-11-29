@@ -40,6 +40,7 @@ struct Metrics {
     counts: Mutex<std::collections::BTreeMap<String, usize>>,
     fail_once: Mutex<Option<String>>,
     malformed_once: Mutex<Option<String>>,
+    successful_put_body_once: Mutex<Option<String>>,
     obstruct_persistence_once: Mutex<Option<PathBuf>>,
     reads_absent: AtomicBool,
 }
@@ -67,6 +68,7 @@ impl Fake {
             counts: Mutex::new(Default::default()),
             fail_once: Mutex::new(fail_once.map(str::to_owned)),
             malformed_once: Mutex::new(malformed_once.map(str::to_owned)),
+            successful_put_body_once: Mutex::new(None),
             obstruct_persistence_once: Mutex::new(None),
             reads_absent: AtomicBool::new(false),
         });
@@ -173,6 +175,12 @@ fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body
         Response::from_string("{")
             .with_header(Header::from_bytes("content-type", "application/json").unwrap())
     } else {
+        let body = metrics
+            .successful_put_body_once
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(body);
         Response::from_string(body)
             .with_header(Header::from_bytes("content-type", "application/json").unwrap())
     };

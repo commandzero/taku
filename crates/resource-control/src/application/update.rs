@@ -3,7 +3,7 @@ use super::bundle::{
 };
 use super::compatibility::validate_resources_for;
 use super::source::{
-    load_application_from_git_source, load_cached, refresh_source, source_metadata,
+    load_application_from_git_source, load_cached, refresh_and_lock, source_metadata,
 };
 use super::{ApplicationCandidate, UpdateResult, load_installed, names_in};
 use crate::{Installation, git_root};
@@ -17,9 +17,9 @@ pub fn update_applications(
     from: Option<&str>,
 ) -> Result<Vec<UpdateResult>> {
     let root = git_root(root)?;
-    if from.is_some() {
-        refresh_source(&root, from)?;
-    }
+    let _source_refresh = from
+        .map(|location| refresh_and_lock(&root, Some(location)))
+        .transpose()?;
     let installed_root = root.join(".taku/applications");
     let selected = selected_applications(&installed_root, names)?;
     let candidates = selected
