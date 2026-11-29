@@ -21,6 +21,42 @@ pub fn insert_pointer(root: &mut Value, pointer: &str, inserted: Value) -> Resul
 }
 
 pub fn remove_pointer(root: &mut Value, pointer: &str) -> Result<()> {
+    let Some((parent, token)) = pointer_parent_mut(root, pointer)? else {
+        return Ok(());
+    };
+    match parent {
+        Value::Object(map) => {
+            map.remove(&token);
+        }
+        Value::Array(values) => {
+            if let Ok(index) = token.parse::<usize>()
+                && index < values.len()
+            {
+                values.remove(index);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn array_slot_mut<'a>(
+    root: &'a mut Value,
+    pointer: &str,
+) -> Result<Option<&'a mut Value>> {
+    let Some((Value::Array(values), token)) = pointer_parent_mut(root, pointer)? else {
+        return Ok(None);
+    };
+    Ok(token
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| values.get_mut(index)))
+}
+
+fn pointer_parent_mut<'a>(
+    root: &'a mut Value,
+    pointer: &str,
+) -> Result<Option<(&'a mut Value, String)>> {
     let mut tokens: Vec<&str> = pointer.split('/').skip(1).collect();
     let Some(last) = tokens.pop() else {
         bail!("cannot remove document root");
@@ -37,25 +73,11 @@ pub fn remove_pointer(root: &mut Value, pointer: &str) -> Result<()> {
             _ => None,
         };
         let Some(next) = next else {
-            return Ok(());
+            return Ok(None);
         };
         current = next;
     }
-    let last = last.replace("~1", "/").replace("~0", "~");
-    match current {
-        Value::Object(map) => {
-            map.remove(&last);
-        }
-        Value::Array(values) => {
-            if let Ok(index) = last.parse::<usize>()
-                && index < values.len()
-            {
-                values.remove(index);
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    Ok(Some((current, last.replace("~1", "/").replace("~0", "~"))))
 }
 
 pub(super) fn remove_pointers(root: &mut Value, pointers: &[String]) -> Result<()> {
