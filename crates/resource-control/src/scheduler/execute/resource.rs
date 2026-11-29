@@ -1,6 +1,7 @@
+use super::persistence::{MutationOutcome, replace_observation};
 use super::{Executor, failed_mutation};
 use crate::canonical::{canonical_id, pointer_string, write_canonical_resource};
-use crate::observe::{load_observation, save_observation};
+use crate::observe::load_observation;
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
 use crate::transport::{
@@ -10,26 +11,29 @@ use anyhow::Result;
 use serde_json::Value;
 
 impl Executor<'_> {
-    pub(super) fn write_one(&self, task: &PreparedResource) -> Result<PushResult> {
+    pub(super) fn write_one(&self, task: &PreparedResource) -> PushResult {
         let key = task.key();
-        if self.completed(&key) {
-            return Ok(task.report(self.environment, "resumed_success"));
+        if self.journal.completed(&key) {
+            return task.report(self.environment, "resumed_success");
         }
-        let remote = request(self, task);
-        let outcome = match remote {
-            Err(_) => "transformation_conflict",
-            Ok(RemoteResult::Success(values)) => self.persist_write(task, &key, values)?,
-            Ok(failure) => failed_mutation(failure, task.resource_type.write_intent),
-        };
-        Ok(task.report(self.environment, outcome))
+        let outcome = self.journaled_mutation(&[key], || match request(self, task) {
+            Err(_) => MutationOutcome::Unconfirmed("transformation_conflict"),
+            Ok(RemoteResult::Success(values)) => self
+                .persist_write(task, values)
+                .unwrap_or(MutationOutcome::PersistenceFailed),
+            Ok(failure) => MutationOutcome::Unconfirmed(failed_mutation(
+                failure,
+                task.resource_type.write_intent,
+            )),
+        });
+        task.report(self.environment, outcome)
     }
 
     fn persist_write(
         &self,
         task: &PreparedResource,
-        key: &str,
         mut values: Vec<Value>,
-    ) -> Result<&'static str> {
+    ) -> Result<MutationOutcome> {
         let response_guard = values
             .first()
             .and_then(|value| pointer_string(value, INTERNAL_GUARD_POINTER));
@@ -40,7 +44,7 @@ impl Executor<'_> {
         if task.item.pending
             && mapped.is_none_or(|value| canonical_id(value, &task.resource_type).is_none())
         {
-            return Ok("creation_conflict");
+            return Ok(MutationOutcome::Unconfirmed("creation_conflict"));
         }
         let _guard = self.persistence.lock().unwrap();
         if task.item.pending {
@@ -51,8 +55,7 @@ impl Executor<'_> {
             )?;
         }
         update_observation(task, mapped, response_guard)?;
-        self.record_success(key)?;
-        Ok("success")
+        Ok(MutationOutcome::Confirmed("success"))
     }
 }
 
@@ -109,5 +112,5 @@ fn update_observation(
             observation.resources.remove(&task.item.id);
         }
     }
-    save_observation(&task.observation_path, &observation)
+    replace_observation(&task.observation_path, &observation)
 }

@@ -1,9 +1,10 @@
 mod batch;
 mod deletion;
 mod groups;
+mod persistence;
 mod resource;
 
-use super::journal::{PushJournal, prepare_journal, record_success};
+use super::journal::{JournalFile, PushJournal};
 use super::prepare::{PushPlan, PushScope};
 use super::{GroupKey, PreparedDeletion, PreparedResource, deletion_report, marker_group};
 use crate::reconcile::PushResult;
@@ -13,23 +14,19 @@ use anyhow::{Result, bail};
 use groups::{DependencyState, Groups};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
-pub(super) fn run(scope: &PushScope<'_>, plan: &mut PushPlan<'_>, new_plan: bool) -> Result<()> {
-    let plan_binding = plan.binding();
+pub(super) fn run(
+    scope: &PushScope<'_>,
+    plan: &mut PushPlan<'_>,
+    journal: JournalFile,
+) -> Result<()> {
     let total = plan.resources.len() + plan.deletions.len();
-    let journal_path = scope
-        .root
-        .join(".taku/journals")
-        .join(scope.environment)
-        .join("push.yaml");
-    let journal = prepare_journal(&journal_path, &plan_binding, total, new_plan)?;
     let executor = Executor {
         root: scope.root,
         environment: scope.environment,
-        journal_path,
-        journal: Mutex::new(journal),
+        journal: journal.prepare(plan.binding(), total)?,
         serial: Mutex::new(()),
         persistence: Mutex::new(()),
     };
@@ -48,8 +45,7 @@ pub(super) fn run(scope: &PushScope<'_>, plan: &mut PushPlan<'_>, new_plan: bool
 struct Executor<'a> {
     root: &'a Path,
     environment: &'a str,
-    journal_path: PathBuf,
-    journal: Mutex<PushJournal>,
+    journal: PushJournal,
     serial: Mutex<()>,
     persistence: Mutex<()>,
 }
@@ -93,17 +89,8 @@ impl Executor<'_> {
 
     fn run_job(&self, job: WriteJob) -> Vec<PushResult> {
         match job {
-            WriteJob::One(task) => {
-                let fallback = task.report(self.environment, "failed");
-                vec![self.write_one(&task).unwrap_or(fallback)]
-            }
-            WriteJob::Many(tasks) => {
-                let fallback = tasks
-                    .iter()
-                    .map(|task| task.report(self.environment, "failed"))
-                    .collect();
-                self.write_batch(tasks).unwrap_or(fallback)
-            }
+            WriteJob::One(task) => vec![self.write_one(&task)],
+            WriteJob::Many(tasks) => self.write_batch(tasks),
         }
     }
 
@@ -133,8 +120,7 @@ impl Executor<'_> {
             for key in ready {
                 let mut ok = true;
                 for task in groups.remove(&key) {
-                    let fallback = deletion_report(self.environment, &task.marker, "failed");
-                    let result = self.delete(&task).unwrap_or(fallback);
+                    let result = self.delete(&task);
                     ok &= matches!(
                         result.outcome.as_str(),
                         "deleted" | "already_absent" | "resumed_success"
@@ -145,14 +131,6 @@ impl Executor<'_> {
             }
         }
         Ok(())
-    }
-
-    fn completed(&self, key: &str) -> bool {
-        self.journal.lock().unwrap().completed.contains_key(key)
-    }
-
-    fn record_success(&self, key: &str) -> Result<()> {
-        record_success(&self.journal_path, &self.journal, key)
     }
 
     fn mutation(

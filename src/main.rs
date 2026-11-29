@@ -871,7 +871,7 @@ fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
     let confirmed = confirm_push(cli.project, &selections, &options, interactive)?;
     let mut result = Vec::new();
     for selection in &selections {
-        result.extend(push(
+        let reports = push(
             cli.project,
             selection,
             options.dry_run,
@@ -882,7 +882,14 @@ fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
             options.new_plan,
             options.missing.map(Into::into),
             &provider,
-        )?);
+        )?;
+        let persistence_failed = reports
+            .iter()
+            .any(|report| report.has_persistence_failure());
+        result.extend(reports);
+        if persistence_failed {
+            break;
+        }
     }
     let failed = result.iter().any(|item| {
         !matches!(

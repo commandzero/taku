@@ -1,5 +1,6 @@
 use assert_cmd::Command;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::process::Command as StdCommand;
 use std::sync::{
     Arc, Mutex,
@@ -10,6 +11,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tiny_http::{Header, Method, Response, Server};
 
+#[path = "cli_scheduler/persistence.rs"]
+mod persistence;
+
 struct Metrics {
     active: AtomicUsize,
     max_active: AtomicUsize,
@@ -18,6 +22,7 @@ struct Metrics {
     counts: Mutex<std::collections::BTreeMap<String, usize>>,
     fail_once: Mutex<Option<String>>,
     malformed_once: Mutex<Option<String>>,
+    obstruct_persistence_once: Mutex<Option<PathBuf>>,
     reads_absent: AtomicBool,
 }
 struct Fake {
@@ -44,6 +49,7 @@ impl Fake {
             counts: Mutex::new(Default::default()),
             fail_once: Mutex::new(fail_once.map(str::to_owned)),
             malformed_once: Mutex::new(malformed_once.map(str::to_owned)),
+            obstruct_persistence_once: Mutex::new(None),
             reads_absent: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
@@ -87,48 +93,69 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
             .unwrap();
         return;
     }
-    if request.method() == &Method::Put {
-        let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
-        metrics.max_active.fetch_max(active, Ordering::SeqCst);
-        let is_heavy = path.starts_with("/heavy/");
-        if is_heavy {
-            let heavy = metrics.heavy.fetch_add(1, Ordering::SeqCst) + 1;
-            metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
+    match request.method() {
+        Method::Put => {
+            obstruct_persistence(&metrics);
+            handle_put(request, &metrics, path, body);
         }
-        thread::sleep(Duration::from_millis(150));
-        let fail = metrics
-            .fail_once
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|selected| selected == &path);
-        if fail {
-            *metrics.fail_once.lock().unwrap() = None;
+        Method::Delete => {
+            obstruct_persistence(&metrics);
+            request.respond(Response::empty(204)).unwrap();
         }
-        let malformed = metrics
-            .malformed_once
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|selected| selected == &path);
-        if malformed {
-            *metrics.malformed_once.lock().unwrap() = None;
-        }
-        if is_heavy {
-            metrics.heavy.fetch_sub(1, Ordering::SeqCst);
-        }
-        metrics.active.fetch_sub(1, Ordering::SeqCst);
-        let response = if fail {
-            Response::from_string("temporary").with_status_code(503)
-        } else if malformed {
-            Response::from_string("{")
-                .with_header(Header::from_bytes("content-type", "application/json").unwrap())
-        } else {
-            Response::from_string(body)
-                .with_header(Header::from_bytes("content-type", "application/json").unwrap())
-        };
-        request.respond(response).unwrap();
-    } else if metrics.reads_absent.load(Ordering::SeqCst) {
+        _ => handle_read(request, &metrics, &path),
+    }
+}
+
+fn obstruct_persistence(metrics: &Metrics) {
+    if let Some(path) = metrics.obstruct_persistence_once.lock().unwrap().take() {
+        std::fs::create_dir(path).unwrap();
+    }
+}
+
+fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body: String) {
+    let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
+    metrics.max_active.fetch_max(active, Ordering::SeqCst);
+    let is_heavy = path.starts_with("/heavy/");
+    if is_heavy {
+        let heavy = metrics.heavy.fetch_add(1, Ordering::SeqCst) + 1;
+        metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
+    }
+    thread::sleep(Duration::from_millis(150));
+    let fail = metrics
+        .fail_once
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|selected| selected == &path);
+    if fail {
+        *metrics.fail_once.lock().unwrap() = None;
+    }
+    let malformed = metrics
+        .malformed_once
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|selected| selected == &path);
+    if malformed {
+        *metrics.malformed_once.lock().unwrap() = None;
+    }
+    if is_heavy {
+        metrics.heavy.fetch_sub(1, Ordering::SeqCst);
+    }
+    metrics.active.fetch_sub(1, Ordering::SeqCst);
+    let response = if fail {
+        Response::from_string("temporary").with_status_code(503)
+    } else if malformed {
+        Response::from_string("{")
+            .with_header(Header::from_bytes("content-type", "application/json").unwrap())
+    } else {
+        Response::from_string(body)
+            .with_header(Header::from_bytes("content-type", "application/json").unwrap())
+    };
+    request.respond(response).unwrap();
+}
+fn handle_read(request: tiny_http::Request, metrics: &Metrics, path: &str) {
+    if metrics.reads_absent.load(Ordering::SeqCst) {
         request
             .respond(Response::from_string("not found").with_status_code(404))
             .unwrap();
