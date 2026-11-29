@@ -113,6 +113,15 @@ resource_types:
     assert_eq!(result["result"][0]["outcome"], "success");
     let created: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(created["id"], "job-1");
+    let observation: Value = serde_yaml::from_str(
+        &std::fs::read_to_string(project.path().join(".taku/cache/dev/es/jobs.yaml")).unwrap(),
+    )
+    .unwrap();
+    let resources = observation["resources"].as_object().unwrap();
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources["job-1"]["present"], true);
+    assert_eq!(resources["job-1"]["value"], created);
+    assert_eq!(resources["job-1"]["local_value"], created);
     assert_eq!(
         target
             .requests
@@ -123,6 +132,10 @@ resource_types:
             .count(),
         1
     );
+    drop(target);
+    let status = run(&project, &["status", "es", "jobs"]);
+    assert_eq!(status["result"][0]["id"], "job-1");
+    assert_eq!(status["result"][0]["state"], "in_sync");
 }
 
 const MAPPED_JOB_DEFINITION: &str = r#"schema_version: 1
@@ -202,6 +215,25 @@ fn mapped_mutation_response_becomes_authoritative_observed_state() {
     );
     let mutation_index = requests.iter().position(|r| r.method == "POST").unwrap();
     assert!(requests[mutation_index + 1..].is_empty());
+}
+
+#[test]
+fn status_only_push_invalidates_cached_resource() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    run(&project, &["fetch"]);
+    assert_eq!(run(&project, &["status"])["result"][0]["state"], "drift");
+
+    let result = run(
+        &project,
+        &["push", "--untracked", "allow", "--uncommitted", "allow"],
+    );
+    assert_eq!(result["result"][0]["outcome"], "success");
+    drop(target);
+
+    let status = output(&project, &["status"]);
+    assert!(!status.status.success());
+    assert!(String::from_utf8_lossy(&status.stderr).contains("absent from Observed State"));
 }
 
 #[test]
