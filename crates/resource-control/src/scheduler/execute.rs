@@ -5,10 +5,12 @@ mod resource;
 
 use super::journal::{PushJournal, prepare_journal, record_success};
 use super::prepare::{PushPlan, PushScope};
-use super::{GroupKey, PreparedDeletion, PreparedResource, deletion_report, marker_group};
+use super::{
+    GroupKey, PreparedDeletion, PreparedResource, WriteOperationKind, deletion_report, marker_group,
+};
 use crate::reconcile::PushResult;
 use crate::transport::RemoteResult;
-use crate::{Cardinality, ConcurrencyClass, ResourceType, WriteIntent};
+use crate::{Cardinality, ConcurrencyClass, ResourceType};
 use anyhow::{Result, bail};
 use groups::{DependencyState, Groups};
 use rayon::prelude::*;
@@ -243,10 +245,12 @@ fn dependency_groups(
         .collect()
 }
 
-fn failed_mutation(remote: RemoteResult, intent: WriteIntent) -> &'static str {
+fn failed_mutation(remote: RemoteResult, operation_kind: WriteOperationKind) -> &'static str {
     match remote {
         RemoteResult::Conflict => "conflict",
-        RemoteResult::Uncertain | RemoteResult::Retryable if intent == WriteIntent::Create => {
+        RemoteResult::Uncertain | RemoteResult::Retryable
+            if operation_kind == WriteOperationKind::Create =>
+        {
             "creation_conflict"
         }
         RemoteResult::Uncertain => "uncertain",

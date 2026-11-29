@@ -19,7 +19,7 @@ impl Executor<'_> {
         let outcome = match remote {
             Err(_) => "transformation_conflict",
             Ok(RemoteResult::Success(values)) => self.persist_write(task, &key, values)?,
-            Ok(failure) => failed_mutation(failure, task.resource_type.write_intent),
+            Ok(failure) => failed_mutation(failure, task.operation_kind),
         };
         Ok(task.report(self.environment, outcome))
     }
