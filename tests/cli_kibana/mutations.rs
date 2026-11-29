@@ -46,19 +46,24 @@ impl OperationTransformFake {
                     (&Method::Get, "/api/status") => {
                         Response::from_string(r#"{"version":{"number":"9.4.0"}}"#)
                     }
-                    (&Method::Get, "/api/workflows/workflow/create-me") => {
-                        Response::from_string("not found").with_status_code(404)
-                    }
+                    (
+                        &Method::Get,
+                        "/api/workflows/workflow/create-me" | "/api/workflows/workflow/z-create",
+                    ) => Response::from_string("not found").with_status_code(404),
                     (&Method::Get, "/api/workflows/workflow/update-me") => Response::from_string(
                         r#"{"id":"update-me","name":"Old","enabled":false,"createdAt":"server-only"}"#,
                     ),
+                    (&Method::Get, "/api/workflows/workflow/z-update") => {
+                        Response::from_string(r#"{"id":"z-update","name":"Old","enabled":false}"#)
+                    }
                     (&Method::Get, "/api/workflows?page=1&size=100") => Response::from_string(
                         r#"{"page":1,"size":100,"total":1,"results":[{"id":"listed","name":"Listed","enabled":true}]}"#,
                     ),
                     (&Method::Post, "/api/workflows/workflow")
-                    | (&Method::Put, "/api/workflows/workflow/update-me") => {
-                        Response::from_string(r#"{"ok":true}"#)
-                    }
+                    | (
+                        &Method::Put,
+                        "/api/workflows/workflow/update-me" | "/api/workflows/bulk-update",
+                    ) => Response::from_string(r#"{"ok":true}"#),
                     _ => Response::from_string("unexpected request").with_status_code(405),
                 };
                 request.respond(response).unwrap();
@@ -237,6 +242,87 @@ fn selected_write_operation_applies_its_own_outbound_transformations() {
     assert_eq!(create["id"], "create-me");
     assert!(update.get("id").is_none());
     assert_eq!(update["name"], "Update");
+}
+
+#[test]
+fn upsert_batches_resources_by_the_selected_create_or_update_operation() {
+    let fake = OperationTransformFake::start();
+    let project = setup(&fake.url);
+    configure_workflow_operations(&project);
+    configure_workflow_batches(&project);
+
+    let directory = project.path().join("kb/default/workflows");
+    std::fs::create_dir_all(&directory).unwrap();
+    for id in ["create-me", "update-me", "z-create", "z-update"] {
+        let resource = json!({"id": id, "name": id, "enabled": true});
+        std::fs::write(directory.join(format!("{id}.json")), resource.to_string()).unwrap();
+    }
+    run(
+        &project,
+        &["fetch", "--namespace", "default", "kb", "workflows"],
+    );
+    let pushed = run(
+        &project,
+        &[
+            "push",
+            "--namespace",
+            "default",
+            "kb",
+            "workflows",
+            "--missing",
+            "restore",
+            "--uncommitted",
+            "allow",
+            "--untracked",
+            "allow",
+        ],
+    );
+    assert_eq!(pushed["result"].as_array().unwrap().len(), 4);
+
+    let requests = fake.requests.lock().unwrap();
+    let mut writes: Vec<_> = requests
+        .iter()
+        .filter(|(request, _)| !request.starts_with("GET "))
+        .map(|(request, body)| {
+            (
+                request.as_str(),
+                serde_json::from_str::<Value>(body).unwrap(),
+            )
+        })
+        .collect();
+    writes.sort_by_key(|(request, _)| *request);
+    assert_eq!(
+        writes,
+        vec![
+            (
+                "POST /api/workflows/workflow",
+                json!([
+                    {"id": "create-me", "name": "create-me", "enabled": true},
+                    {"id": "z-create", "name": "z-create", "enabled": true},
+                ])
+            ),
+            (
+                "PUT /api/workflows/bulk-update",
+                json!({
+                    "update-me": {"name": "update-me", "enabled": true},
+                    "z-update": {"name": "z-update", "enabled": true},
+                })
+            ),
+        ]
+    );
+}
+
+fn configure_workflow_batches(project: &TempDir) {
+    edit_catalog(project, |definition| {
+        let operations = &mut definition["resource_types"]["workflows"][0]["operations"];
+        operations["create"]["cardinality"] = "many".into();
+        operations["create"]["bundle"] =
+            serde_yaml::from_str("{shape: list, format: json}").unwrap();
+        operations["update"]["path"] = "/api/workflows/bulk-update".into();
+        operations["update"]["cardinality"] = "many".into();
+        operations["update"]["bundle"] =
+            serde_yaml::from_str("{shape: map, format: json}").unwrap();
+    });
 }
 
 fn configure_workflow_operations(project: &TempDir) {

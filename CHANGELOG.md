@@ -6,6 +6,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Keep bulk Create and Update requests separate when Push falls back from Upsert, so each request uses its configured endpoint and payload.
 - Exclude Kibana Skill `experimental` and Agent `created_by`/`type` response fields from create and update payloads, including when Resource metadata tracking is enabled.
 - Return an I/O error instead of panicking when a data-report output pipe closes.
 - Correct the domain glossary to describe parallel scheduling as the default.
