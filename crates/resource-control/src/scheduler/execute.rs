@@ -6,10 +6,12 @@ mod resource;
 
 use super::journal::{JournalFile, PushJournal};
 use super::prepare::{PushPlan, PushScope};
-use super::{GroupKey, PreparedDeletion, PreparedResource, deletion_report, marker_group};
+use super::{
+    GroupKey, PreparedDeletion, PreparedResource, WriteOperationKind, deletion_report, marker_group,
+};
 use crate::reconcile::PushResult;
 use crate::transport::RemoteResult;
-use crate::{Cardinality, ConcurrencyClass, ResourceType, WriteIntent};
+use crate::{Cardinality, ConcurrencyClass, ResourceType};
 use anyhow::{Result, bail};
 use groups::{DependencyState, Groups};
 use rayon::prelude::*;
@@ -160,19 +162,22 @@ impl Groups<PreparedResource> {
     fn write_jobs(&mut self, ready: &[GroupKey]) -> Vec<(GroupKey, WriteJob)> {
         let mut jobs = Vec::new();
         for key in ready {
-            let tasks = self.remove(key);
-            if tasks
-                .first()
-                .is_some_and(|task| task.operation.cardinality == Cardinality::Many)
-            {
-                jobs.push((key.clone(), WriteJob::Many(tasks)));
-            } else {
-                jobs.extend(
-                    tasks
-                        .into_iter()
-                        .map(|task| (key.clone(), WriteJob::One(Box::new(task)))),
-                );
+            let mut batches = BTreeMap::<_, Vec<_>>::new();
+            for task in self.remove(key) {
+                match task.operation.cardinality {
+                    Cardinality::One => jobs.push((key.clone(), WriteJob::One(Box::new(task)))),
+                    Cardinality::Many => {
+                        // Guarded writes can add a different request header value per Resource.
+                        let batch_key = (task.operation_kind, task.operation.headers.clone());
+                        batches.entry(batch_key).or_default().push(task);
+                    }
+                }
             }
+            jobs.extend(
+                batches
+                    .into_values()
+                    .map(|tasks| (key.clone(), WriteJob::Many(tasks))),
+            );
         }
         jobs
     }
@@ -218,10 +223,12 @@ fn dependency_groups(
         .collect()
 }
 
-fn failed_mutation(remote: RemoteResult, intent: WriteIntent) -> &'static str {
+fn failed_mutation(remote: RemoteResult, operation_kind: WriteOperationKind) -> &'static str {
     match remote {
         RemoteResult::Conflict => "conflict",
-        RemoteResult::Uncertain | RemoteResult::Retryable if intent == WriteIntent::Create => {
+        RemoteResult::Uncertain | RemoteResult::Retryable
+            if operation_kind == WriteOperationKind::Create =>
+        {
             "creation_conflict"
         }
         RemoteResult::Uncertain => "uncertain",

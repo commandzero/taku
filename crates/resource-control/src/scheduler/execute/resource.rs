@@ -21,10 +21,9 @@ impl Executor<'_> {
             Ok(RemoteResult::Success(values)) => self
                 .persist_write(task, values)
                 .unwrap_or(MutationOutcome::PersistenceFailed),
-            Ok(failure) => MutationOutcome::Unconfirmed(failed_mutation(
-                failure,
-                task.resource_type.write_intent,
-            )),
+            Ok(failure) => {
+                MutationOutcome::Unconfirmed(failed_mutation(failure, task.operation_kind))
+            }
         });
         task.report(self.environment, outcome)
     }

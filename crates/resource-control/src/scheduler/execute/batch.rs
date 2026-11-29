@@ -1,6 +1,5 @@
 use super::persistence::{MutationOutcome, replace_observation};
 use super::{Executor, failed_mutation};
-use crate::WriteIntent;
 use crate::observe::load_observation;
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
@@ -43,7 +42,7 @@ impl Executor<'_> {
                 Err(_) => MutationOutcome::PersistenceFailed,
             },
             Ok(failure) => {
-                MutationOutcome::Unconfirmed(failed_mutation(failure, batch_intent(pending)))
+                MutationOutcome::Unconfirmed(failed_mutation(failure, pending[0].operation_kind))
             }
         }
     }
@@ -62,17 +61,6 @@ impl Executor<'_> {
             replace_observation(path, &observation)?;
         }
         Ok(())
-    }
-}
-
-fn batch_intent(tasks: &[PreparedResource]) -> WriteIntent {
-    if tasks
-        .iter()
-        .any(|task| task.resource_type.write_intent == WriteIntent::Create)
-    {
-        WriteIntent::Create
-    } else {
-        tasks[0].resource_type.write_intent
     }
 }
 
