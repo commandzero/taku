@@ -64,20 +64,25 @@ impl<T> Groups<T> {
         state: &mut DependencyState,
         mut report: impl FnMut(T),
     ) {
-        let blocked: Vec<_> = self
-            .0
-            .iter()
-            .filter(|(_, group)| {
-                group
-                    .dependencies
-                    .iter()
-                    .any(|dependency| state.failed.contains(dependency))
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in blocked {
-            self.remove(&key).into_iter().for_each(&mut report);
-            state.record(key, false);
+        loop {
+            let blocked: Vec<_> = self
+                .0
+                .iter()
+                .filter(|(_, group)| {
+                    group
+                        .dependencies
+                        .iter()
+                        .any(|dependency| state.failed.contains(dependency))
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            if blocked.is_empty() {
+                break;
+            }
+            for key in blocked {
+                self.remove(&key).into_iter().for_each(&mut report);
+                state.record(key, false);
+            }
         }
     }
 
