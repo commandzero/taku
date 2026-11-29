@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
 use serde_json::{Map, Value};
+use std::cmp::Reverse;
 
 pub fn insert_pointer(root: &mut Value, pointer: &str, inserted: Value) -> Result<()> {
     let tokens: Vec<String> = pointer
@@ -70,22 +71,23 @@ pub fn remove_pointer(root: &mut Value, pointer: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn remove_pointers(root: &mut Value, pointers: &[String]) -> Result<()> {
-    let mut pointers = pointers.iter().map(String::as_str).collect::<Vec<_>>();
+pub(super) fn remove_pointers<'a>(
+    root: &mut Value,
+    pointers: impl IntoIterator<Item = &'a String>,
+) -> Result<()> {
+    let mut pointers = pointers.into_iter().map(String::as_str).collect::<Vec<_>>();
     pointers.sort_by(|left, right| {
-        let left = left.split('/').skip(1);
-        let right = right.split('/').skip(1);
-        for (left, right) in left.zip(right) {
+        for (left, right) in left.split('/').zip(right.split('/')) {
             if left == right {
                 continue;
             }
-            return match (left.parse::<usize>(), right.parse::<usize>()) {
-                (Ok(left), Ok(right)) => right.cmp(&left),
-                _ => left.cmp(right),
-            };
+            let index = |token: &str| token.parse::<usize>().ok().map(Reverse);
+            return index(left).cmp(&index(right)).then_with(|| left.cmp(right));
         }
-        std::cmp::Ordering::Equal
+        // A descendant must be removed before its parent can shift an array.
+        right.len().cmp(&left.len())
     });
+    pointers.dedup();
     for pointer in pointers {
         remove_pointer(root, pointer)?;
     }

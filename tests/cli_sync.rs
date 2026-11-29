@@ -10,6 +10,9 @@ mod fake;
 #[path = "cli_sync/deletion.rs"]
 mod deletion;
 
+#[path = "cli_sync/sanitization.rs"]
+mod sanitization;
+
 use fake::FakeTarget;
 
 #[test]

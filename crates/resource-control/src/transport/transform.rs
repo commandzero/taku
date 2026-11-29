@@ -59,10 +59,22 @@ pub(crate) fn inbound(
     metadata_track: bool,
 ) -> Result<Value> {
     let mut value = value.clone();
-    apply_inbound(&mut value, resource_type)?;
-    if !metadata_track && let Some(metadata) = &resource_type.metadata {
-        remove_pointers(&mut value, &metadata.fields)?;
+    let sensitive_fields = &resource_type.sensitive_fields;
+    if !resource_type.transformations.is_empty() {
+        // Drop fields at wire locations before transformations can move them.
+        remove_pointers(&mut value, sensitive_fields)?;
+        apply_inbound(&mut value, resource_type)?;
     }
+    let untracked_metadata = resource_type
+        .metadata
+        .iter()
+        .filter(|_| !metadata_track)
+        .flat_map(|metadata| &metadata.fields);
+    // Resolve both sets of canonical pointers before array removals can shift indices.
+    remove_pointers(
+        &mut value,
+        sensitive_fields.iter().chain(untracked_metadata),
+    )?;
     Ok(value)
 }
 
