@@ -9,6 +9,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 - Return a validation error when Promotion explicitly names an unknown Target in a Multi-layout Project or between Single-layout Projects.
 - Preserve array elements and sibling fields when inserting values through JSON Pointers in Transformations.
 - Exclude Kibana Skill `experimental` and Agent `created_by`/`type` response fields from create and update payloads, including when Resource metadata tracking is enabled.
+- Keep bulk Create and Update requests separate when Push falls back from Upsert, so each request uses its configured endpoint and payload.
 - Return an I/O error instead of panicking when a data-report output pipe closes.
 - Correct the domain glossary to describe parallel scheduling as the default.
 - Align CI with Agent + Copilot + Author approval instead of requiring an independent human GitHub review, while retaining trusted-base contract checks and read-only credentials.

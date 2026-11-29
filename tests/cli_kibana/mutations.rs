@@ -1,4 +1,5 @@
 use super::{edit_catalog, run, setup};
+use assert_cmd::Command;
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -18,13 +19,25 @@ struct UpsertFake {
 
 struct OperationTransformFake {
     url: String,
-    requests: Arc<Mutex<Vec<(String, String)>>>,
+    requests: Arc<Mutex<Vec<WorkflowRequest>>>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
+struct WorkflowRequest {
+    route: String,
+    body: String,
+    if_match: Option<String>,
+}
+
+impl WorkflowRequest {
+    fn json_body(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+}
+
 impl OperationTransformFake {
-    fn start() -> Self {
+    fn start(create_status: u16) -> Self {
         let server = Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -38,27 +51,40 @@ impl OperationTransformFake {
                 };
                 let mut body = String::new();
                 request.as_reader().read_to_string(&mut body).unwrap();
-                captured
-                    .lock()
-                    .unwrap()
-                    .push((format!("{} {}", request.method(), request.url()), body));
+                let if_match = request
+                    .headers()
+                    .iter()
+                    .find(|header| header.field.equiv("if-match"))
+                    .map(|header| header.value.as_str().to_owned());
+                captured.lock().unwrap().push(WorkflowRequest {
+                    route: format!("{} {}", request.method(), request.url()),
+                    body,
+                    if_match,
+                });
                 let response = match (request.method(), request.url()) {
                     (&Method::Get, "/api/status") => {
                         Response::from_string(r#"{"version":{"number":"9.4.0"}}"#)
                     }
-                    (&Method::Get, "/api/workflows/workflow/create-me") => {
-                        Response::from_string("not found").with_status_code(404)
-                    }
+                    (
+                        &Method::Get,
+                        "/api/workflows/workflow/create-me" | "/api/workflows/workflow/z-create",
+                    ) => Response::from_string("not found").with_status_code(404),
                     (&Method::Get, "/api/workflows/workflow/update-me") => Response::from_string(
-                        r#"{"id":"update-me","name":"Old","enabled":false,"createdAt":"server-only"}"#,
+                        r#"{"id":"update-me","name":"Old","enabled":false,"createdAt":"server-only","revision":"rev-update"}"#,
+                    ),
+                    (&Method::Get, "/api/workflows/workflow/z-update") => Response::from_string(
+                        r#"{"id":"z-update","name":"Old","enabled":false,"revision":"rev-z"}"#,
                     ),
                     (&Method::Get, "/api/workflows?page=1&size=100") => Response::from_string(
                         r#"{"page":1,"size":100,"total":1,"results":[{"id":"listed","name":"Listed","enabled":true}]}"#,
                     ),
-                    (&Method::Post, "/api/workflows/workflow")
-                    | (&Method::Put, "/api/workflows/workflow/update-me") => {
-                        Response::from_string(r#"{"ok":true}"#)
+                    (&Method::Post, "/api/workflows/workflow") => {
+                        Response::from_string(r#"{"ok":true}"#).with_status_code(create_status)
                     }
+                    (
+                        &Method::Put,
+                        "/api/workflows/workflow/update-me" | "/api/workflows/bulk-update",
+                    ) => Response::from_string(r#"{"ok":true}"#),
                     _ => Response::from_string("unexpected request").with_status_code(405),
                 };
                 request.respond(response).unwrap();
@@ -171,7 +197,7 @@ fn upsert_uses_create_when_a_resource_is_absent_and_no_native_upsert_exists() {
 
 #[test]
 fn selected_write_operation_applies_its_own_outbound_transformations() {
-    let fake = OperationTransformFake::start();
+    let fake = OperationTransformFake::start(200);
     let project = setup(&fake.url);
 
     configure_workflow_operations(&project);
@@ -202,41 +228,187 @@ fn selected_write_operation_applies_its_own_outbound_transformations() {
     )
     .unwrap();
 
-    run(
-        &project,
-        &["fetch", "--namespace", "default", "kb", "workflows"],
-    );
-    run(
-        &project,
-        &[
-            "push",
-            "--namespace",
-            "default",
-            "kb",
-            "workflows",
-            "--missing",
-            "restore",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
+    run(&project, FETCH_WORKFLOWS);
+    run(&project, PUSH_WORKFLOWS);
 
     let requests = fake.requests.lock().unwrap();
     let create = requests
         .iter()
-        .find(|(request, _)| request == "POST /api/workflows/workflow")
-        .map(|(_, body)| serde_json::from_str::<Value>(body).unwrap())
+        .find(|request| request.route == "POST /api/workflows/workflow")
+        .map(WorkflowRequest::json_body)
         .unwrap();
     let update = requests
         .iter()
-        .find(|(request, _)| request == "PUT /api/workflows/workflow/update-me")
-        .map(|(_, body)| serde_json::from_str::<Value>(body).unwrap())
+        .find(|request| request.route == "PUT /api/workflows/workflow/update-me")
+        .map(WorkflowRequest::json_body)
         .unwrap();
     assert_eq!(create["id"], "create-me");
     assert!(update.get("id").is_none());
     assert_eq!(update["name"], "Update");
+}
+
+#[test]
+fn upsert_batches_resources_by_the_selected_create_or_update_operation() {
+    let fake = OperationTransformFake::start(200);
+    let project = setup_workflow_batches(
+        &fake.url,
+        &["create-me", "update-me", "z-create", "z-update"],
+    );
+    run(&project, FETCH_WORKFLOWS);
+    let pushed = run(&project, PUSH_WORKFLOWS);
+    assert_eq!(pushed["result"].as_array().unwrap().len(), 4);
+
+    let requests = fake.requests.lock().unwrap();
+    let mut writes: Vec<_> = requests
+        .iter()
+        .filter(|request| !request.route.starts_with("GET "))
+        .map(|request| (request.route.as_str(), request.json_body()))
+        .collect();
+    writes.sort_by_key(|(request, _)| *request);
+    assert_eq!(
+        writes,
+        vec![
+            (
+                "POST /api/workflows/workflow",
+                json!([
+                    {"id": "create-me", "name": "create-me", "enabled": true},
+                    {"id": "z-create", "name": "z-create", "enabled": true},
+                ])
+            ),
+            (
+                "PUT /api/workflows/bulk-update",
+                json!({
+                    "update-me": {"name": "update-me", "enabled": true},
+                    "z-update": {"name": "z-update", "enabled": true},
+                })
+            ),
+        ]
+    );
+}
+
+#[test]
+fn failed_fallback_create_batch_reports_creation_conflicts() {
+    let fake = OperationTransformFake::start(503);
+    let project = setup_workflow_batches(&fake.url, &["create-me", "update-me", "z-create"]);
+    edit_catalog(&project, |definition| {
+        definition["resource_types"]["workflows"][0]["operations"]["create"]["retry_safe"] =
+            false.into();
+    });
+    run(&project, FETCH_WORKFLOWS);
+
+    let pushed = Command::cargo_bin("taku")
+        .unwrap()
+        .current_dir(project.path())
+        .args(["--output", "json"])
+        .args(PUSH_WORKFLOWS)
+        .assert()
+        .code(4);
+    let report: Value = serde_json::from_slice(&pushed.get_output().stdout).unwrap();
+    let outcomes: std::collections::BTreeMap<_, _> = report["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap(),
+                item["outcome"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("create-me", "creation_conflict"),
+            ("update-me", "success"),
+            ("z-create", "creation_conflict"),
+        ]
+        .into()
+    );
+    assert_eq!(
+        fake.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| { request.route == "POST /api/workflows/workflow" })
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn guarded_many_writes_keep_distinct_if_match_headers() {
+    let fake = OperationTransformFake::start(200);
+    let project = setup_workflow_batches(&fake.url, &["update-me", "z-update"]);
+    edit_catalog(&project, |definition| {
+        let workflows = &mut definition["resource_types"]["workflows"][0];
+        workflows["concurrency_mode"] = "guarded".into();
+        workflows["guard_pointer"] = "/revision".into();
+        workflows["operations"]["update"]["guard_header"] = "if-match".into();
+    });
+    run(&project, FETCH_WORKFLOWS);
+    run(&project, PUSH_WORKFLOWS);
+
+    let requests = fake.requests.lock().unwrap();
+    let mut updates: Vec<_> = requests
+        .iter()
+        .filter(|request| request.route == "PUT /api/workflows/bulk-update")
+        .map(|request| (request.if_match.as_deref(), request.json_body()))
+        .collect();
+    updates.sort_by_key(|(guard, _)| *guard);
+    assert_eq!(
+        updates,
+        [
+            (
+                Some("rev-update"),
+                json!({"update-me": {"name": "update-me", "enabled": true}})
+            ),
+            (
+                Some("rev-z"),
+                json!({"z-update": {"name": "z-update", "enabled": true}})
+            ),
+        ]
+    );
+}
+
+const FETCH_WORKFLOWS: &[&str] = &["fetch", "--namespace", "default", "kb", "workflows"];
+const PUSH_WORKFLOWS: &[&str] = &[
+    "push",
+    "--namespace",
+    "default",
+    "kb",
+    "workflows",
+    "--missing",
+    "restore",
+    "--uncommitted",
+    "allow",
+    "--untracked",
+    "allow",
+];
+
+fn setup_workflow_batches(url: &str, ids: &[&str]) -> TempDir {
+    let project = setup(url);
+    configure_workflow_operations(&project);
+    configure_workflow_batches(&project);
+    let directory = project.path().join("kb/default/workflows");
+    std::fs::create_dir_all(&directory).unwrap();
+    for id in ids {
+        let resource = json!({"id": id, "name": id, "enabled": true});
+        std::fs::write(directory.join(format!("{id}.json")), resource.to_string()).unwrap();
+    }
+    project
+}
+
+fn configure_workflow_batches(project: &TempDir) {
+    edit_catalog(project, |definition| {
+        let operations = &mut definition["resource_types"]["workflows"][0]["operations"];
+        operations["create"]["cardinality"] = "many".into();
+        operations["create"]["bundle"] =
+            serde_yaml::from_str("{shape: list, format: json}").unwrap();
+        operations["update"]["path"] = "/api/workflows/bulk-update".into();
+        operations["update"]["cardinality"] = "many".into();
+        operations["update"]["bundle"] =
+            serde_yaml::from_str("{shape: map, format: json}").unwrap();
+    });
 }
 
 fn configure_workflow_operations(project: &TempDir) {

@@ -14,7 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 
-use super::super::{PreparedResource, inventory_group, report, safety};
+use super::super::{PreparedResource, WriteOperationKind, inventory_group, report, safety};
 
 impl Preparation<'_> {
     pub(super) fn resource(&mut self, item: InventoryEntry) -> Result<()> {
@@ -64,14 +64,16 @@ impl Preparation<'_> {
             ));
             return Ok(());
         }
-        let operation = self.operation_for(&item, &resource_type, &current);
-        if let Some(operation) = operation {
+        if let Some((operation_kind, operation)) =
+            self.operation_for(&item, &resource_type, &current)
+        {
             self.plan.resources.push(PreparedResource {
                 item,
                 target: target.clone(),
                 app,
                 effective_resource_types: discovered.resource_types,
                 resource_type,
+                operation_kind,
                 operation,
                 auth,
                 observation_path,
@@ -100,7 +102,7 @@ impl Preparation<'_> {
         item: &InventoryEntry,
         resource_type: &ResourceType,
         current: &CurrentRemote,
-    ) -> Option<Operation> {
+    ) -> Option<(WriteOperationKind, Operation)> {
         let result = select_operation(resource_type, current, self.scope.missing);
         match result {
             Ok(operation) => Some(operation),
@@ -149,22 +151,27 @@ fn select_operation(
     resource_type: &ResourceType,
     current: &CurrentRemote,
     missing: Option<MissingPolicy>,
-) -> std::result::Result<Operation, PrepareFailure> {
+) -> std::result::Result<(WriteOperationKind, Operation), PrepareFailure> {
     check_missing(resource_type, current.present, missing)?;
     let operations = &resource_type.operations;
-    let operation = match (resource_type.write_intent, current.present) {
+    let (kind, operation) = match (resource_type.write_intent, current.present) {
         (WriteIntent::Create, true) => return Err(("creation_conflict", Some("existence_guard"))),
         (WriteIntent::Update, false) => return Err(("presence_conflict", Some("existence_guard"))),
-        (WriteIntent::Create, false) => operations.create.as_ref(),
-        (WriteIntent::Update, true) => operations.update.as_ref(),
-        (WriteIntent::Upsert, true) => operations.upsert.as_ref().or(operations.update.as_ref()),
-        (WriteIntent::Upsert, false) => operations.upsert.as_ref().or(operations.create.as_ref()),
+        (WriteIntent::Upsert, _) if operations.upsert.is_some() => {
+            (WriteOperationKind::Upsert, &operations.upsert)
+        }
+        (WriteIntent::Create | WriteIntent::Upsert, false) => {
+            (WriteOperationKind::Create, &operations.create)
+        }
+        (WriteIntent::Update | WriteIntent::Upsert, true) => {
+            (WriteOperationKind::Update, &operations.update)
+        }
     };
-    let mut operation = operation.cloned().ok_or(("failed", Some("write_intent")))?;
+    let mut operation = operation.clone().ok_or(("failed", Some("write_intent")))?;
     if resource_type.concurrency_mode == ConcurrencyMode::Guarded && current.present {
         set_guard(&mut operation, current.guard.as_deref())?;
     }
-    Ok(operation)
+    Ok((kind, operation))
 }
 
 fn check_missing(

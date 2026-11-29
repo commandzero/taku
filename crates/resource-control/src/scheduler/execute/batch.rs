@@ -1,5 +1,4 @@
 use super::{Executor, failed_mutation};
-use crate::WriteIntent;
 use crate::observe::{load_observation, save_observation};
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
@@ -45,7 +44,7 @@ impl Executor<'_> {
                 self.persist_batch(pending)?;
                 Ok("success")
             }
-            Ok(failure) => Ok(failed_mutation(failure, batch_intent(pending))),
+            Ok(failure) => Ok(failed_mutation(failure, pending[0].operation_kind)),
         }
     }
 
@@ -66,17 +65,6 @@ impl Executor<'_> {
             self.record_success(&task.key())?;
         }
         Ok(())
-    }
-}
-
-fn batch_intent(tasks: &[PreparedResource]) -> WriteIntent {
-    if tasks
-        .iter()
-        .any(|task| task.resource_type.write_intent == WriteIntent::Create)
-    {
-        WriteIntent::Create
-    } else {
-        tasks[0].resource_type.write_intent
     }
 }
 
