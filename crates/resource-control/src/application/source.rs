@@ -20,6 +20,15 @@ struct SourceMetadata {
 
 pub fn refresh_source(root: &Path, from: Option<&str>) -> Result<RefreshResult> {
     let root = git_root(root)?;
+    let (_lock, result) = refresh_and_lock(&root, from)?;
+    Ok(result)
+}
+
+// Explicit Install and Update hold the returned lock while consuming the shared cache.
+pub(super) fn refresh_and_lock(
+    root: &Path,
+    from: Option<&str>,
+) -> Result<(fs::File, RefreshResult)> {
     let project_path = root.join(".taku/project.yaml");
     fs::metadata(&project_path).context("not a Taku Project")?;
     let cache_parent = root.join(".taku/cache");
@@ -34,25 +43,27 @@ pub fn refresh_source(root: &Path, from: Option<&str>) -> Result<RefreshResult> 
         .context("failed to lock Application Source Cache")?;
 
     // Read the selected source after obtaining the lock so queued refreshes use the latest config.
-    let project = load_project(&root)?;
+    let project = load_project(root)?;
     let location = from
         .map(str::to_owned)
-        .or_else(|| {
-            project
-                .application_source
-                .as_ref()
-                .map(|s| s.location.clone())
-        })
+        .or_else(|| project.application_source.map(|source| source.location))
         .context("no Git Application Source is configured")?;
     let staging = tempfile::Builder::new()
         .prefix("application-source.next-")
         .tempdir_in(cache_parent)?;
     let result = prepare_source(location, staging.path())?;
-    let pending_project = from
-        .map(|_| stage_source_config(&project_path, project, &result.source))
-        .transpose()?;
-    publish_source(staging, &cache_root(&root), pending_project, &project_path)?;
-    Ok(result)
+    let persist_source = || -> Result<()> {
+        if from.is_some() {
+            // Keep Project edits made while Git was cloning or validating the candidate.
+            let current = load_project(root)?;
+            stage_source_config(&project_path, current, &result.source)?
+                .persist(&project_path)
+                .context("failed to write Project metadata")?;
+        }
+        Ok(())
+    };
+    publish_source(staging, &cache_root(root), persist_source)?;
+    Ok((lock, result))
 }
 
 fn prepare_source(location: String, staging: &Path) -> Result<RefreshResult> {
@@ -111,8 +122,7 @@ fn stage_source_config(path: &Path, mut project: Project, location: &str) -> Res
 fn publish_source(
     staging: TempDir,
     cache: &Path,
-    pending_project: Option<NamedTempFile>,
-    project_path: &Path,
+    persist_source: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let previous = staging.path().join("previous");
     if cache.try_exists()? {
@@ -122,14 +132,7 @@ fn publish_source(
     let promotion =
         fs::rename(&candidate, cache).context("failed to replace Application Source Cache");
     let cache_replaced = promotion.is_ok();
-    let published = promotion.and_then(|()| {
-        if let Some(pending) = pending_project {
-            pending
-                .persist(project_path)
-                .context("failed to write Project metadata")?;
-        }
-        Ok(())
-    });
+    let published = promotion.and_then(|()| persist_source());
     if let Err(error) = published {
         if let Err(rollback) = restore_cache(cache, &candidate, &previous, cache_replaced) {
             let recovery = staging.keep();

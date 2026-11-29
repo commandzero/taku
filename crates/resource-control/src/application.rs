@@ -14,7 +14,7 @@ use bundle::{
     read_bundle_directory, supported_versions, write_bundle,
 };
 use serde::Serialize;
-use source::{cache_root, load_cached, source_candidate};
+use source::{cache_root, load_cached, refresh_and_lock, source_candidate};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -145,9 +145,9 @@ pub fn install_applications_from(
     from: Option<&str>,
 ) -> Result<Vec<InstallResult>> {
     let root = git_root(root)?;
-    if from.is_some() {
-        refresh_source(&root, from)?;
-    }
+    let _source_refresh = from
+        .map(|location| refresh_and_lock(&root, Some(location)))
+        .transpose()?;
     if names.is_empty() {
         bail!("at least one Application is required");
     }

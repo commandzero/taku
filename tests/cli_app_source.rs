@@ -3,6 +3,10 @@ use serde_json::Value;
 use std::process::Command as StdCommand;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+#[path = "cli_app_source/concurrent_refresh.rs"]
+mod concurrent_refresh;
+
 fn git_init(path: &std::path::Path) {
     assert!(
         StdCommand::new("git")
@@ -213,8 +217,15 @@ fn refresh_from_replaces_the_configured_source_and_cache() {
     let source = git_source("1.0.0");
     let replacement = git_source("2.0.0");
     let project = local_project();
-    refresh_from(&project, &source);
-    run(&project, &["install", "custom"]);
+    run(
+        &project,
+        &[
+            "install",
+            "custom",
+            "--from",
+            source.path().to_str().unwrap(),
+        ],
+    );
 
     let refreshed = refresh_from(&project, &replacement);
 
