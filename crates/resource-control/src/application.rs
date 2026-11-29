@@ -14,7 +14,7 @@ use bundle::{
     read_bundle_directory, supported_versions, write_bundle,
 };
 use serde::Serialize;
-use source::{cache_root, load_cached, refresh_and_lock, source_candidate};
+use source::{cache_root, load_cached, read_source_cache, refresh_and_lock, source_candidate};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -64,16 +64,18 @@ pub fn load_installed(root: &Path, name: &str) -> Result<ApplicationDefinition> 
 
 pub fn list_applications(root: &Path) -> Result<Vec<ApplicationListing>> {
     let root = git_root(root)?;
-    let cached = cache_root(&root).join("applications");
-    let installed_root = root.join(".taku/applications");
-    let names: BTreeSet<_> = embedded_names()
-        .chain(names_in(&cached))
-        .chain(names_in(&installed_root))
-        .collect();
-    names
-        .into_iter()
-        .map(|name| application_listing(&root, &cached, &installed_root, name))
-        .collect()
+    read_source_cache(&root, || {
+        let cached = cache_root(&root).join("applications");
+        let installed_root = root.join(".taku/applications");
+        let names: BTreeSet<_> = embedded_names()
+            .chain(names_in(&cached))
+            .chain(names_in(&installed_root))
+            .collect();
+        names
+            .into_iter()
+            .map(|name| application_listing(&root, &cached, &installed_root, name))
+            .collect()
+    })
 }
 
 fn names_in(directory: &Path) -> impl Iterator<Item = String> {
@@ -145,9 +147,45 @@ pub fn install_applications_from(
     from: Option<&str>,
 ) -> Result<Vec<InstallResult>> {
     let root = git_root(root)?;
-    let _source_refresh = from
+    let source_refresh = from
         .map(|location| refresh_and_lock(&root, Some(location)))
         .transpose()?;
+    let loaded = if source_refresh.is_some() {
+        prepare_installations(&root, names)?
+    } else {
+        read_source_cache(&root, || prepare_installations(&root, names))?
+    };
+    loaded
+        .into_iter()
+        .map(|prepared| prepared.install(&root))
+        .collect()
+}
+
+struct PreparedInstallation<'a> {
+    name: &'a str,
+    bundle: ApplicationBundle,
+    checksum: String,
+    source: String,
+}
+
+impl PreparedInstallation<'_> {
+    fn install(self, root: &Path) -> Result<InstallResult> {
+        let destination = root.join(".taku/applications").join(self.name);
+        write_bundle(&destination, &self.bundle)?;
+        Ok(InstallResult {
+            name: self.name.to_owned(),
+            version: supported_versions(&self.bundle.definition).join(", "),
+            definition_version: self.bundle.definition.version,
+            source: self.source,
+            checksum: self.checksum,
+        })
+    }
+}
+
+fn prepare_installations<'a>(
+    root: &Path,
+    names: &'a [String],
+) -> Result<Vec<PreparedInstallation<'a>>> {
     if names.is_empty() {
         bail!("at least one Application is required");
     }
@@ -164,7 +202,7 @@ pub fn install_applications_from(
         if destination.exists() {
             bail!("Application {name} is already installed; use `taku update {name}`");
         }
-        let (mut bundle, source, source_identity, revision) = source_candidate(&root, name)?;
+        let (mut bundle, source, source_identity, revision) = source_candidate(root, name)?;
         let checksum = bundle_checksum(&bundle.files);
         bundle.definition.installation = Some(Installation {
             source: source.clone(),
@@ -173,19 +211,12 @@ pub fn install_applications_from(
             source_identity,
             revision,
         });
-        loaded.push((name, bundle, checksum, source));
-    }
-    let mut results = Vec::new();
-    for (name, bundle, checksum, source) in loaded {
-        let destination = root.join(".taku/applications").join(name);
-        write_bundle(&destination, &bundle)?;
-        results.push(InstallResult {
-            name: name.clone(),
-            version: supported_versions(&bundle.definition).join(", "),
-            definition_version: bundle.definition.version.clone(),
-            source,
+        loaded.push(PreparedInstallation {
+            name,
+            bundle,
             checksum,
+            source,
         });
     }
-    Ok(results)
+    Ok(loaded)
 }

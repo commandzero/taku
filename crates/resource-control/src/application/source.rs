@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::{NamedTempFile, TempDir};
 
@@ -29,33 +29,40 @@ pub(super) fn refresh_and_lock(
     root: &Path,
     from: Option<&str>,
 ) -> Result<(fs::File, RefreshResult)> {
-    let project_path = root.join(".taku/project.yaml");
-    fs::metadata(&project_path).context("not a Taku Project")?;
-    let cache_parent = root.join(".taku/cache");
-    fs::create_dir_all(&cache_parent)?;
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(cache_parent.join("application-source.lock"))?;
-    lock.lock()
-        .context("failed to lock Application Source Cache")?;
-
-    // Read the selected source after obtaining the lock so queued refreshes use the latest config.
     let project = load_project(root)?;
     let location = from
         .map(str::to_owned)
         .or_else(|| project.application_source.map(|source| source.location))
         .context("no Git Application Source is configured")?;
+    let cache_parent = root.join(".taku/cache");
+    fs::create_dir_all(&cache_parent)?;
     let staging = tempfile::Builder::new()
         .prefix("application-source.next-")
-        .tempdir_in(cache_parent)?;
+        .tempdir_in(&cache_parent)?;
     let result = prepare_source(location, staging.path())?;
+
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(source_lock_path(root))?;
+    lock.lock()
+        .context("failed to lock Application Source Cache")?;
+
+    // An explicit switch may have completed while a configured refresh was cloning.
+    if from.is_none()
+        && load_project(root)?
+            .application_source
+            .is_none_or(|source| source.location != result.source)
+    {
+        bail!("configured Git Application Source changed during Refresh; retry");
+    }
     let persist_source = || -> Result<()> {
         if from.is_some() {
             // Keep Project edits made while Git was cloning or validating the candidate.
             let current = load_project(root)?;
+            let project_path = root.join(".taku/project.yaml");
             stage_source_config(&project_path, current, &result.source)?
                 .persist(&project_path)
                 .context("failed to write Project metadata")?;
@@ -64,6 +71,35 @@ pub(super) fn refresh_and_lock(
     };
     publish_source(staging, &cache_root(root), persist_source)?;
     Ok((lock, result))
+}
+
+fn source_lock_path(root: &Path) -> PathBuf {
+    root.join(".taku/cache/application-source.lock")
+}
+
+pub(super) fn read_source_cache<T>(root: &Path, read: impl Fn() -> Result<T>) -> Result<T> {
+    if let Some(_lock) = lock_existing_cache(root)? {
+        return read();
+    }
+    // Caches created by older versions have no lock file. A refresh creates it before
+    // publishing, so retry under the lock if it appeared during the first read.
+    let result = read();
+    if let Some(_lock) = lock_existing_cache(root)? {
+        return read();
+    }
+    result
+}
+
+fn lock_existing_cache(root: &Path) -> Result<Option<fs::File>> {
+    match fs::File::open(source_lock_path(root)) {
+        Ok(lock) => {
+            lock.lock_shared()
+                .context("failed to lock Application Source Cache for reading")?;
+            Ok(Some(lock))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("failed to open Application Source Cache lock"),
+    }
 }
 
 fn prepare_source(location: String, staging: &Path) -> Result<RefreshResult> {
@@ -262,4 +298,35 @@ fn validate_source_tree(root: &Path) -> Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fs, read_source_cache, source_lock_path};
+    use std::cell::Cell;
+
+    #[test]
+    fn legacy_cache_reads_retry_under_the_lock_when_it_appears() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".taku/cache")).unwrap();
+        let path = source_lock_path(root.path());
+        let reads = Cell::new(0);
+
+        read_source_cache(root.path(), || {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                fs::write(&path, [])?;
+                anyhow::bail!("cache was replaced during the first read");
+            }
+            let writer = fs::File::options().read(true).write(true).open(&path)?;
+            assert!(matches!(
+                writer.try_lock(),
+                Err(fs::TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(reads.get(), 2);
+    }
 }

@@ -1,4 +1,4 @@
-use super::{PROJECT_FILE, git_source, local_project, read_yaml, refresh_from, run};
+use super::{PROJECT_FILE, SOURCE_LOCK, git_source, local_project, read_yaml, refresh_from, run};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -36,6 +36,8 @@ fn explicit_update_preserves_project_edits_and_holds_the_source_lock() {
     let sync = tempfile::tempdir().unwrap();
     let update = start_update(project.path(), replacement.path(), sync.path());
     wait_for(&sync.path().join("clone-ready"));
+    // Listing can use the current cache while Git is still cloning a replacement.
+    run(&project, &["app"]);
     run(
         &project,
         &[
@@ -51,7 +53,7 @@ fn explicit_update_preserves_project_edits_and_holds_the_source_lock() {
 
     // Compatibility validation runs after publication, while Update still consumes the source.
     wait_for(&sync.path().join("update-ready"));
-    let lock = fs::File::open(project.path().join(".taku/cache/application-source.lock")).unwrap();
+    let lock = fs::File::open(project.path().join(SOURCE_LOCK)).unwrap();
     let lock_is_held = matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock));
     drop(lock);
     fs::write(sync.path().join("update-resume"), []).unwrap();

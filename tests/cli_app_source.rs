@@ -152,6 +152,7 @@ fn read_yaml(project: &TempDir, path: &str) -> Value {
 
 const PROJECT_FILE: &str = ".taku/project.yaml";
 const SOURCE_METADATA: &str = ".taku/cache/application-source/.source.yaml";
+const SOURCE_LOCK: &str = ".taku/cache/application-source.lock";
 const CACHED_APPLICATION: &str =
     ".taku/cache/application-source/applications/custom/application.yaml";
 const INSTALLED_APPLICATION: &str = ".taku/applications/custom/application.yaml";
@@ -210,6 +211,32 @@ fn refresh_from_preserves_previous_source_when_catalog_is_invalid() {
         invalid.path(),
         "Major Version Catalog identity wrong-application does not match custom",
     );
+}
+
+#[test]
+fn listing_and_installing_from_a_legacy_cache_do_not_create_a_source_lock() {
+    let source = git_source("1.0.0");
+    let project = local_project();
+    let refreshed = refresh_from(&project, &source);
+    let lock = project.path().join(SOURCE_LOCK);
+    std::fs::remove_file(&lock).unwrap();
+
+    let listed = run(&project, &["app"]);
+    assert!(
+        listed["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|app| app["name"] == "custom")
+    );
+    run(&project, &["install", "custom"]);
+
+    let installed = read_yaml(&project, INSTALLED_APPLICATION);
+    assert_eq!(
+        installed["installation"]["revision"],
+        refreshed["result"]["revision"]
+    );
+    assert!(!lock.exists());
 }
 
 #[test]
