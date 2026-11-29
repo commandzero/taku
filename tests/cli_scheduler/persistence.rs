@@ -149,6 +149,26 @@ fn confirmed_pending_batch_keeps_every_member_in_flight() {
 }
 
 #[test]
+fn canonical_save_failure_after_create_does_not_replay_the_post() {
+    let fake = Fake::start(None);
+    let project = pending_create_project(&fake, PendingCreate::IdentifiedResponse, &["l1"]);
+    let args = push_args(&["es", "light"]);
+    let canonical = project.path().join("es/light/l1.json");
+    let pending = fs::read(&canonical).unwrap();
+
+    obstruct_persistence(&fake, &project, "es/light/l1.taku.tmp");
+    assert_persistence_failure(&project, &args, 1);
+    assert_eq!(fs::read(&canonical).unwrap(), pending);
+    fs::remove_dir(project.path().join("es/light/l1.taku.tmp")).unwrap();
+
+    assert_replay_blocked(&fake, &project, &args, &["pending:es/light/l1.json:write"]);
+    assert_eq!(
+        fake.metrics.counts.lock().unwrap()["POST /identified-light"],
+        1
+    );
+}
+
+#[test]
 fn malformed_successful_write_response_blocks_replay_and_keeps_independent_success() {
     let fake = Fake::start_malformed("/light/l2");
     let project = setup(&fake, false, false);
@@ -249,6 +269,7 @@ fn configure_batch_write(project: &TempDir) {
 }
 
 enum PendingCreate {
+    IdentifiedResponse,
     ResourceResponse,
     StatusResponse,
     Batch,
@@ -257,6 +278,9 @@ enum PendingCreate {
 fn pending_create_project(fake: &Fake, operation: PendingCreate, ids: &[&str]) -> TempDir {
     let project = setup(fake, false, false);
     let operation = match operation {
+        PendingCreate::IdentifiedResponse => {
+            "{ method: POST, path: /identified-light, response: resource }"
+        }
         PendingCreate::ResourceResponse => "{ method: POST, path: /light, response: resource }",
         PendingCreate::StatusResponse => "{ method: POST, path: /light, response: status }",
         PendingCreate::Batch => {

@@ -105,14 +105,7 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
                 .respond(Response::empty(if fail { 400 } else { 204 }))
                 .unwrap();
         }
-        Method::Post => {
-            let body = if take_fault(&metrics.malformed_once, &path) {
-                "{".into()
-            } else {
-                body
-            };
-            request.respond(Response::from_string(body)).unwrap();
-        }
+        Method::Post => handle_post(request, &metrics, &path, body),
         _ => handle_read(request, &metrics, &path),
     }
 }
@@ -129,6 +122,16 @@ fn take_fault(fault: &Mutex<Option<String>>, path: &str) -> bool {
         .unwrap()
         .take_if(|selected| selected == path)
         .is_some()
+}
+
+fn handle_post(request: tiny_http::Request, metrics: &Metrics, path: &str, body: String) {
+    obstruct_persistence(metrics);
+    let response = match path {
+        "/identified-light" => r#"{"id":"assigned","name":"l1"}"#.into(),
+        path if take_fault(&metrics.malformed_once, path) => "{".into(),
+        _ => body,
+    };
+    request.respond(Response::from_string(response)).unwrap();
 }
 
 fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body: String) {

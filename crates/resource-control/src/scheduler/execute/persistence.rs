@@ -12,12 +12,12 @@ pub(super) enum MutationOutcome {
 }
 
 impl MutationOutcome {
-    pub(super) fn from_write_error(error: &Error) -> Self {
+    pub(super) fn from_request_error(error: &Error, failure: &'static str) -> Self {
         // Transport marks response transformation errors after a successful mutation.
         if is_transformation_conflict(error) {
             Self::PersistenceFailed
         } else {
-            Self::Unconfirmed("transformation_conflict")
+            Self::Unconfirmed(failure)
         }
     }
 }

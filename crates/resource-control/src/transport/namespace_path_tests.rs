@@ -3,7 +3,7 @@ use super::request::{
 };
 use super::response::{decode_response, reconcile_identity};
 use super::{OperationInput, inbound, outbound};
-use crate::{Operation, ResourceType};
+use crate::{Operation, ResourceType, Transformation};
 
 #[test]
 fn namespace_suffix_wraps_only_named_namespaces() {
@@ -52,6 +52,57 @@ fn inbound_metadata_is_removed_only_when_directory_tracking_is_disabled() {
         inbound(&response, &metadata_type(), true).unwrap(),
         serde_json::json!({"id": "one", "name": "One", "audit": {"created_by": "sam"}})
     );
+}
+
+#[test]
+fn inbound_whole_array_sensitive_fields_preserve_siblings() {
+    let mut resource_type: ResourceType = serde_yaml::from_str(
+        r#"
+id: { pointer: /id, scope: universal }
+display_name: { strategy: id }
+sensitive_fields: [/items/0, /items/2, /payload/items/4, /wrapped/item~1key/items/4]
+operations: {}
+"#,
+    )
+    .unwrap();
+    let direct = serde_json::json!({
+        "id": "one", "items": ["fixture-first", null, "fixture-third", "keep"], "version": 1
+    });
+    let nested = serde_json::json!({
+        "id": "one", "items": ["fixture-first", null, "fixture-third", "keep", "fixture-wire"]
+    });
+    let expected = serde_json::json!({"id": "one", "items": [null, "keep"]});
+    let cases = [
+        (
+            direct,
+            vec![Transformation::Remove {
+                pointer: "/version".into(),
+            }],
+        ),
+        (
+            serde_json::json!({"payload": &nested}),
+            vec![Transformation::Extract {
+                pointer: "/payload".into(),
+            }],
+        ),
+        (
+            serde_json::json!({"wrapped": {"item/key": &nested}}),
+            vec![
+                Transformation::SingletonMap {
+                    pointer: "/wrapped".into(),
+                    key_pointer: "/key".into(),
+                    value_pointer: "/document".into(),
+                },
+                Transformation::Extract {
+                    pointer: "/document".into(),
+                },
+            ],
+        ),
+    ];
+    for (response, transformations) in cases {
+        resource_type.transformations = transformations;
+        assert_eq!(inbound(&response, &resource_type, false).unwrap(), expected);
+    }
 }
 
 #[test]

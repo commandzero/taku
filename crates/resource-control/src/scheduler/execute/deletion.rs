@@ -2,10 +2,12 @@ use super::Executor;
 use super::persistence::MutationOutcome;
 use crate::ConcurrencyClass;
 use crate::reconcile::PushResult;
+use crate::scheduler::storage::sync_parent;
 use crate::scheduler::{PreparedDeletion, deletion_report};
 use crate::transport::{OperationInput, RemoteResult, execute_retry_safe};
 use anyhow::Result;
 use std::fs;
+use std::path::Path;
 
 impl Executor<'_> {
     pub(super) fn delete(&self, task: &PreparedDeletion) -> PushResult {
@@ -21,7 +23,7 @@ impl Executor<'_> {
     }
 
     fn consume_absent_marker(&self, task: &PreparedDeletion, keys: &[String]) -> &'static str {
-        if fs::remove_file(&task.path).is_err() {
+        if remove_marker(&task.path).is_err() {
             return "failed";
         }
         self.journal.finish(keys, true).map_or(
@@ -33,7 +35,7 @@ impl Executor<'_> {
     fn delete_remote(&self, task: &PreparedDeletion) -> MutationOutcome {
         match self.request_deletion(task) {
             Ok(RemoteResult::Success(_) | RemoteResult::NotFound) => {
-                match fs::remove_file(&task.path) {
+                match remove_marker(&task.path) {
                     Ok(()) => MutationOutcome::Confirmed("deleted"),
                     Err(_) => MutationOutcome::PersistenceFailed,
                 }
@@ -42,7 +44,8 @@ impl Executor<'_> {
             Ok(RemoteResult::Uncertain | RemoteResult::Retryable) => {
                 MutationOutcome::Unconfirmed("uncertain")
             }
-            Ok(RemoteResult::Failure(_)) | Err(_) => MutationOutcome::Unconfirmed("failed"),
+            Ok(RemoteResult::Failure(_)) => MutationOutcome::Unconfirmed("failed"),
+            Err(error) => MutationOutcome::from_request_error(&error, "failed"),
         }
     }
 
@@ -65,4 +68,9 @@ impl Executor<'_> {
             &task.auth,
         )
     }
+}
+
+fn remove_marker(path: &Path) -> Result<()> {
+    fs::remove_file(path)?;
+    sync_parent(path)
 }
