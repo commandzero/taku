@@ -11,6 +11,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 - Remove catalog and Target Sensitive Fields revealed by inbound Resource transformations before output or persistence.
 - Exclude Kibana Skill `experimental` and Agent `created_by`/`type` response fields from create and update payloads, including when Resource metadata tracking is enabled.
 - Keep bulk Create and Update requests separate when Push falls back from Upsert, so each request uses its configured endpoint and payload.
+- Block dependent writes and deletions throughout the Push dependency chain when a prerequisite fails, while continuing independent work.
 - Return an I/O error instead of panicking when a data-report output pipe closes.
 - Make Status and Diff available immediately after a pending Create returns the new Resource, without another Fetch.
 - Report when a remote Push operation succeeds but local persistence fails. Require an explicit new plan before Push can proceed after an operation lacks a recorded local completion.

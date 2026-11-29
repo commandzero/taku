@@ -14,6 +14,24 @@ use tiny_http::{Header, Method, Response, Server};
 #[path = "cli_scheduler/persistence.rs"]
 mod persistence;
 
+const DEPENDENT_TYPES: &str = r#"  dependent:
+    - id: { pointer: /id, scope: universal }
+      display_name: { pointer: /name, strategy: name }
+      dependencies: [heavy]
+      operations:
+        read: { method: GET, path: "/dependent/{id}" }
+        upsert: { method: PUT, path: "/dependent/{id}", response: resource, retry_safe: false }
+        delete: { method: DELETE, path: "/dependent/{id}" }
+  leaf:
+    - id: { pointer: /id, scope: universal }
+      display_name: { pointer: /name, strategy: name }
+      dependencies: [dependent]
+      operations:
+        read: { method: GET, path: "/leaf/{id}" }
+        upsert: { method: PUT, path: "/leaf/{id}", response: resource, retry_safe: false }
+        delete: { method: DELETE, path: "/leaf/{id}" }
+"#;
+
 struct Metrics {
     active: AtomicUsize,
     max_active: AtomicUsize,
@@ -220,6 +238,7 @@ fn setup(fake: &Fake, include_heavy: bool, include_dependent: bool) -> TempDir {
       operations:
         read: { method: GET, path: "/light/{id}" }
         upsert: { method: PUT, path: "/light/{id}", response: resource, retry_safe: false }
+        delete: { method: DELETE, path: "/light/{id}" }
 "#,
     );
     if include_heavy {
@@ -232,17 +251,7 @@ fn setup(fake: &Fake, include_heavy: bool, include_dependent: bool) -> TempDir {
 "#);
     }
     if include_dependent {
-        resource_types.push_str(
-            r#"  dependent:
-    - id: { pointer: /id, scope: universal }
-      display_name: { pointer: /name, strategy: name }
-      dependencies: [heavy]
-      operations:
-        read: { method: GET, path: "/dependent/{id}" }
-        upsert: { method: PUT, path: "/dependent/{id}", response: resource, retry_safe: false }
-        delete: { method: DELETE, path: "/dependent/{id}" }
-"#,
-        );
+        resource_types.push_str(DEPENDENT_TYPES);
     }
     let definition = format!(
         "schema_version: 1\nversion: scheduler-definition\napplication: {{ name: elasticsearch, version: \">=9.0.0, <10.0.0\" }}\nresource_types:\n{resource_types}"
@@ -264,6 +273,7 @@ fn setup(fake: &Fake, include_heavy: bool, include_dependent: bool) -> TempDir {
             ("light", vec!["l1", "l2"]),
             ("heavy", vec!["h1", "h2"]),
             ("dependent", vec!["d1"]),
+            ("leaf", vec!["f1"]),
         ]
     } else if include_heavy {
         vec![("light", vec!["l1", "l2"]), ("heavy", vec!["h1", "h2"])]
@@ -291,7 +301,7 @@ fn setup(fake: &Fake, include_heavy: bool, include_dependent: bool) -> TempDir {
 }
 fn walk_resources(project: &TempDir) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
-    for kind in ["light", "heavy", "dependent"] {
+    for kind in ["light", "heavy", "dependent", "leaf"] {
         if let Ok(entries) = std::fs::read_dir(project.path().join(format!("es/{kind}"))) {
             out.extend(entries.filter_map(Result::ok).map(|e| e.path()));
         }
@@ -344,55 +354,49 @@ fn identical_retry_uses_journal_and_does_not_repeat_confirmed_success() {
 }
 
 #[test]
-fn failed_resource_type_blocks_dependents_while_independent_work_continues() {
+fn failed_write_blocks_transitive_writes() {
     let fake = Fake::start(Some("/heavy/h1"));
     let project = setup(&fake, true, true);
-    let output = output(
-        &project,
-        &["push", "--untracked", "allow", "--uncommitted", "allow"],
-    );
-    assert_eq!(output.status.code(), Some(4));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["type"] == "dependent" && item["outcome"] == "blocked_dependency")
-    );
-    let counts = fake.metrics.counts.lock().unwrap();
-    assert!(!counts.contains_key("PUT /dependent/d1"));
-    assert!(counts.contains_key("PUT /light/l1"));
+    assert_transitive_failure(&project, &fake, "PUT");
 }
 
 #[test]
-fn failed_resource_type_blocks_dependent_deletion_markers() {
+fn failed_write_blocks_transitive_deletion_markers() {
     let fake = Fake::start(Some("/heavy/h1"));
     let project = setup(&fake, true, true);
     run(&project, &["remove", "es", "dependent", "d1"]);
+    run(&project, &["remove", "es", "leaf", "f1"]);
+    run(&project, &["remove", "es", "light", "l1"]);
+    assert_transitive_failure(&project, &fake, "DELETE");
+}
 
+fn assert_transitive_failure(project: &TempDir, fake: &Fake, method: &str) {
     let output = output(
-        &project,
+        project,
         &["push", "--untracked", "allow", "--uncommitted", "allow"],
     );
 
     assert_eq!(output.status.code(), Some(4));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let results = report["result"].as_array().unwrap();
     assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["type"] == "dependent" && item["outcome"] == "blocked_dependency")
+        results.iter().any(|item| item["type"] == "heavy"
+            && item["id"] == "h1"
+            && item["outcome"] == "failed"),
+        "{report}"
     );
-    assert!(
-        !fake
-            .metrics
-            .counts
-            .lock()
-            .unwrap()
-            .contains_key("DELETE /dependent/d1")
-    );
+    let counts = fake.metrics.counts.lock().unwrap();
+    for (kind, id) in [("dependent", "d1"), ("leaf", "f1")] {
+        let request = format!("{method} /{kind}/{id}");
+        assert!(!counts.contains_key(&request), "unexpected {request}");
+        assert!(
+            results.iter().any(|item| {
+                item["type"] == kind && item["id"] == id && item["outcome"] == "blocked_dependency"
+            }),
+            "{report}"
+        );
+    }
+    assert_eq!(counts.get(&format!("{method} /light/l1")), Some(&1));
 }
 
 #[test]
