@@ -48,8 +48,7 @@ fn init_single(name: &str) -> TempDir {
     project
 }
 
-#[test]
-fn promotes_complete_universal_resources_through_destination_owned_mapping() {
+fn init_multi(upstream_target: &str) -> TempDir {
     let project = tempfile::tempdir().unwrap();
     assert!(
         StdCommand::new("git")
@@ -95,9 +94,15 @@ fn promotes_complete_universal_resources_through_destination_owned_mapping() {
         serde_yaml::from_str(&std::fs::read_to_string(&project_path).unwrap()).unwrap();
     config["environments"]["prod"]["from"] = serde_yaml::Value::String("dev".into());
     config["environments"]["prod"]["targets"]["destination"]["from"] =
-        serde_yaml::Value::String("source".into());
+        serde_yaml::Value::String(upstream_target.into());
     std::fs::write(&project_path, serde_yaml::to_string(&config).unwrap()).unwrap();
     run(&project, &["context", "set", "prod"]);
+    project
+}
+
+#[test]
+fn promotes_complete_universal_resources_through_destination_owned_mapping() {
+    let project = init_multi("source");
     let source = project.path().join("dev/source/ingest_pipelines");
     std::fs::create_dir_all(&source).unwrap();
     std::fs::write(
@@ -139,6 +144,47 @@ fn promotes_complete_universal_resources_through_destination_owned_mapping() {
 }
 
 #[test]
+fn multi_promotion_rejects_unknown_explicit_targets() {
+    let project = init_multi("source");
+    for (option, environment) in [("--from-target", "dev"), ("--to-target", "prod")] {
+        Command::cargo_bin("taku")
+            .unwrap()
+            .current_dir(project.path())
+            .args(["promote", option, "missing"])
+            .assert()
+            .code(2)
+            .stderr(format!(
+                "error: unknown Target missing in Environment {environment}\n"
+            ));
+    }
+}
+
+#[test]
+fn multi_promotion_skips_unresolved_implicit_source_targets() {
+    let project = init_multi("missing");
+    for args in [&["promote"][..], &["promote", "--to-target", "destination"]] {
+        let result = run(&project, args);
+        assert_eq!(result["result"][0]["outcome"], "skipped_unresolved");
+        assert_eq!(result["result"][0]["from_target"], "missing");
+        assert_eq!(result["result"][0]["to_target"], "destination");
+    }
+}
+
+#[test]
+fn cross_project_promotion_rejects_unknown_explicit_targets() {
+    let source = init_single("dev");
+    let destination = init_single("prod");
+    for (from, to, environment) in [("missing", "es", "dev"), ("es", "missing", "prod")] {
+        cross_project_command(&source, &destination, from, to)
+            .assert()
+            .code(2)
+            .stderr(format!(
+                "error: unknown Target missing in Environment {environment}\n"
+            ));
+    }
+}
+
+#[test]
 fn cross_project_promotion_requires_exact_installed_application_compatibility() {
     let source = init_single("dev");
     let destination = init_single("prod");
@@ -157,18 +203,7 @@ fn cross_project_promotion_requires_exact_installed_application_compatibility() 
     definition["version"] = serde_yaml::Value::String("different".into());
     std::fs::write(&installed, serde_yaml::to_string(&definition).unwrap()).unwrap();
 
-    let output = Command::cargo_bin("taku")
-        .unwrap()
-        .current_dir(destination.path())
-        .args([
-            "promote",
-            "--from-project",
-            source.path().to_str().unwrap(),
-            "--from-target",
-            "es",
-            "--to-target",
-            "es",
-        ])
+    let output = cross_project_command(&source, &destination, "es", "es")
         .output()
         .unwrap();
 
@@ -180,4 +215,18 @@ fn cross_project_promotion_requires_exact_installed_application_compatibility() 
             .join("es/ingest_pipelines/Pipeline.json")
             .exists()
     );
+}
+
+fn cross_project_command(source: &TempDir, destination: &TempDir, from: &str, to: &str) -> Command {
+    let mut command = Command::cargo_bin("taku").unwrap();
+    command.current_dir(destination.path()).args([
+        "promote",
+        "--from-project",
+        source.path().to_str().unwrap(),
+        "--from-target",
+        from,
+        "--to-target",
+        to,
+    ]);
+    command
 }
