@@ -1,4 +1,4 @@
-//! Dependency-free repository gate, compiled by check-openspec.sh.
+//! Dependency-free repository gate, compiled by openspec-check.sh.
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs, process::Command};
@@ -758,7 +758,7 @@ mod tests {
         let binary = repo.join("check-openspec");
         let source = env::current_dir()
             .unwrap()
-            .join("scripts/check-openspec.rs");
+            .join("scripts/openspec-check.rs");
         let status = Command::new("rustc")
             .args(["--edition", "2024"])
             .arg(&source)

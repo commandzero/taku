@@ -4,8 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
@@ -17,66 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Fail closed if the base has no trusted contract-gate baseline. New
-  # unprivileged helpers are not dependencies of an older base's gate code.
-  bootstrap:
-    name: trusted workflow bootstrap
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Require trusted workflow for normal PRs
-        shell: bash
-        run: |
-          missing=0
-          for file in .github/workflows/validate.yml rust-toolchain.toml scripts/preflight.sh scripts/check-pr.sh scripts/check-docs.sh scripts/check-openspec.sh scripts/check-openspec.rs; do
-            git cat-file -e "$BASE_SHA:$file" 2>/dev/null || missing=1
-          done
-          if [[ "$missing" == 1 ]]; then
-            echo 'This adoption PR introduces the trusted workflow and gates. Run the documented local preflight and complete Agent + Copilot + Author review before the author approves landing the trusted baseline.' >&2
-            exit 1
-          fi
-
-  # A pull_request runner has no repository secrets or write token. It is used
-  # for fast feedback; the trusted target workflow is the merge gate later.
   preflight:
     name: preflight
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Save trusted contract gates
-        id: trusted-gates
-        shell: bash
-        run: |
-          mkdir -p "$RUNNER_TEMP/taku-gates"
-          trusted=1
-          for file in rust-toolchain.toml scripts/check-pr.sh scripts/check-docs.sh scripts/check-openspec.sh scripts/check-openspec.rs; do
-            git cat-file -e "$BASE_SHA:$file" 2>/dev/null || trusted=0
-          done
-          if [[ "$trusted" != 1 ]]; then
-            echo 'Trusted contract gates are not present at the base revision; the bootstrap guard requires manual validation.'
-            echo 'available=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git show "$BASE_SHA:rust-toolchain.toml" > "$RUNNER_TEMP/taku-gates/rust-toolchain.toml"
-          for file in scripts/check-pr.sh scripts/check-docs.sh scripts/check-openspec.sh scripts/check-openspec.rs; do
-            git show "$BASE_SHA:$file" > "$RUNNER_TEMP/taku-gates/$(basename "$file")"
-          done
-          if git cat-file -e "$BASE_SHA:scripts/docs-index.sh" 2>/dev/null; then
-            git show "$BASE_SHA:scripts/docs-index.sh" > "$RUNNER_TEMP/taku-gates/docs-index.sh"
-          fi
-          echo 'available=true' >> "$GITHUB_OUTPUT"
       - name: Install development tools
         shell: bash
         run: |
@@ -86,45 +32,8 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           sudo apt-get update
           sudo apt-get install --yes shellcheck
-      - name: Install trusted contract tools
-        if: steps.trusted-gates.outputs.available == 'true'
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          toolchain=$(awk -F '"' '/^channel = / { print $2 }' "$RUNNER_TEMP/taku-gates/rust-toolchain.toml")
-          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
-          cargo install okf --version 0.2.7 --locked
-          openspec_version=$(awk '/^\[\[.*openspec --version/ { print $5 }' "$RUNNER_TEMP/taku-gates/check-openspec.sh")
-          [[ "$openspec_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Unable to determine trusted OpenSpec version.' >&2; exit 1; }
-          npm install --global "@fission-ai/openspec@$openspec_version"
       - name: Run code preflight
-        shell: bash
-        run: |
-          toolchain=$(awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml)
-          rustup run "$toolchain" cargo fmt --all -- --check
-          shellcheck scripts/*.sh
-          actionlint
-          for script in scripts/*.sh; do bash -n "$script"; done
-          rustup run "$toolchain" rustfmt --edition 2024 --check scripts/check-openspec.rs
-          rustup run "$toolchain" cargo clippy --workspace --all-targets --locked -- -D warnings
-          rustup run "$toolchain" cargo test --workspace --locked
-          staging=$(mktemp -d)
-          trap 'rm -rf "$staging"' EXIT
-          rustup run "$toolchain" rustc --edition 2024 -D warnings --test scripts/check-openspec.rs -o "$staging/tests"
-          "$staging/tests"
-      - name: Run trusted PR contract
-        if: steps.trusted-gates.outputs.available == 'true'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          REPO_ROOT: ${{ github.workspace }}
-          OPENSPEC_GATE_SOURCE: ${{ runner.temp }}/taku-gates/check-openspec.rs
-        run: |
-          export BASE_REF="$BASE_SHA"
-          toolchain=$(awk -F '"' '/^channel = / { print $2 }' "$RUNNER_TEMP/taku-gates/rust-toolchain.toml")
-          export OPENSPEC_TOOLCHAIN="$toolchain"
-          bash "$RUNNER_TEMP/taku-gates/check-docs.sh"
-          bash "$RUNNER_TEMP/taku-gates/check-pr.sh"
+        run: bash scripts/preflight.sh code
 
   minimum:
     name: minimum compiler
@@ -133,95 +42,87 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
           persist-credentials: false
-      - name: Install Rust 1.89
-        run: rustup toolchain install 1.89.0 --profile minimal
+      - name: Install minimum compiler
+        run: |
+          minimum=$(awk -F '"' '/^rust-version = / { print $2 }' Cargo.toml)
+          rustup toolchain install "$minimum.0" --profile minimal
       - name: Run minimum compiler tests
-        run: rustup run 1.89.0 cargo test --workspace --locked
+        run: bash scripts/preflight.sh msrv
 
-  # pull_request_target uses the workflow and contract helpers from the base
-  # revision. PR code is not executed; approval belongs to the review/merge
-  # process rather than a separate GitHub human-review gate.
+  # Report the contract on the PR merge commit, including for forks. The
+  # checkout supplies data. All gate helpers and toolchain pins come from base.
   contract:
     name: PR contract
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     env:
       BASE_REF: ${{ github.event.pull_request.base.sha }}
-      TRUSTED_REF: ${{ github.event.pull_request.base.sha }}
+      PR_TITLE: ${{ github.event.pull_request.title }}
+      PR_BODY: ${{ github.event.pull_request.body }}
+      REPO_ROOT: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      - name: Save trusted contract gates
-        id: trusted-gates
+      - name: Stage base gates and validate the PR
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/taku-gates"
-          trusted=1
-          for file in rust-toolchain.toml scripts/check-pr.sh scripts/check-docs.sh scripts/check-openspec.sh scripts/check-openspec.rs; do
-            git cat-file -e "$TRUSTED_REF:$file" 2>/dev/null || trusted=0
-          done
-          if [[ "$trusted" != 1 ]]; then
-            echo 'Trusted contract gates are missing. Bootstrap their reviewed implementation on the base branch; do not execute PR-supplied replacements.' >&2
-            exit 1
+          gates=$(mktemp -d "$RUNNER_TEMP/taku-gates.XXXXXX")
+          trap 'rm -rf "$gates"' EXIT
+
+          # Accept the legacy layout while this workflow and the renames land.
+          pr_gate=pr-check.sh
+          docs_gate=docs-check.sh
+          openspec_gate=openspec-check
+          if ! git cat-file -e "$BASE_REF:scripts/$pr_gate" 2>/dev/null; then
+            pr_gate=check-pr.sh
+            docs_gate=check-docs.sh
+            openspec_gate=check-openspec
           fi
-          awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml > "$RUNNER_TEMP/taku-gates/toolchain"
-          for file in scripts/check-pr.sh scripts/check-docs.sh scripts/check-openspec.sh scripts/check-openspec.rs; do
-            git show "$TRUSTED_REF:$file" > "$RUNNER_TEMP/taku-gates/$(basename "$file")"
+
+          git cat-file -e "$BASE_REF:.github/workflows/validate.yml"
+          git cat-file -e "$BASE_REF:scripts/preflight.sh"
+          git show "$BASE_REF:rust-toolchain.toml" > "$gates/rust-toolchain.toml"
+          for file in "$pr_gate" "$docs_gate" "$openspec_gate.sh" "$openspec_gate.rs"; do
+            git show "$BASE_REF:scripts/$file" > "$gates/$file"
           done
-          if git cat-file -e "$TRUSTED_REF:scripts/docs-index.sh" 2>/dev/null; then
-            git show "$TRUSTED_REF:scripts/docs-index.sh" > "$RUNNER_TEMP/taku-gates/docs-index.sh"
+          if git cat-file -e "$BASE_REF:scripts/docs-index.sh" 2>/dev/null; then
+            git show "$BASE_REF:scripts/docs-index.sh" > "$gates/docs-index.sh"
           fi
-          echo 'available=true' >> "$GITHUB_OUTPUT"
-      - name: Install trusted validation tools
-        if: steps.trusted-gates.outputs.available == 'true'
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          toolchain=$(cat "$RUNNER_TEMP/taku-gates/toolchain")
-          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+
+          cd "$gates"
+          toolchain=$(awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo_bin=$(rustup which --toolchain "$toolchain" cargo)
+          export PATH="${cargo_bin%/*}:$PATH"
           cargo install okf --version 0.2.7 --locked
-          openspec_version=$(awk '/^\[\[.*openspec --version/ { print $5 }' "$RUNNER_TEMP/taku-gates/check-openspec.sh")
+          openspec_version=$(awk '/^\[\[.*openspec --version/ { print $5 }' "$openspec_gate.sh")
           [[ "$openspec_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Unable to determine trusted OpenSpec version.' >&2; exit 1; }
           npm install --global "@fission-ai/openspec@$openspec_version"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - name: Validate documentation and PR contract
-        if: steps.trusted-gates.outputs.available == 'true'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          REPO_ROOT: ${{ github.workspace }}
-          OPENSPEC_GATE_SOURCE: ${{ runner.temp }}/taku-gates/check-openspec.rs
-        run: |
-          toolchain=$(cat "$RUNNER_TEMP/taku-gates/toolchain")
-          export OPENSPEC_TOOLCHAIN="$toolchain"
-          bash "$RUNNER_TEMP/taku-gates/check-docs.sh"
-          bash "$RUNNER_TEMP/taku-gates/check-pr.sh"
 
-  # Main and manually dispatched runs use trusted source from this repository.
+          export OPENSPEC_TOOLCHAIN="$toolchain"
+          export OPENSPEC_GATE_SOURCE="$gates/$openspec_gate.rs"
+          bash "$gates/$docs_gate"
+          bash "$gates/$pr_gate"
+
   main:
     name: main preflight
-    if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Install validation tools
         run: |
           toolchain=$(awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml)
+          minimum=$(awk -F '"' '/^rust-version = / { print $2 }' Cargo.toml)
           rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
-          rustup toolchain install 1.89.0 --profile minimal
+          rustup toolchain install "$minimum.0" --profile minimal
+          cargo_bin=$(rustup which --toolchain "$toolchain" cargo)
+          export PATH="${cargo_bin%/*}:$PATH"
           cargo install okf --version 0.2.7 --locked
           npm install --global @fission-ai/openspec@1.14.0
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
