@@ -100,8 +100,12 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
         }
         Method::Delete => {
             obstruct_persistence(&metrics);
-            request.respond(Response::empty(204)).unwrap();
+            let fail = take_fault(&metrics.fail_once, &path);
+            request
+                .respond(Response::empty(if fail { 400 } else { 204 }))
+                .unwrap();
         }
+        Method::Post => request.respond(Response::from_string(body)).unwrap(),
         _ => handle_read(request, &metrics, &path),
     }
 }
@@ -110,6 +114,14 @@ fn obstruct_persistence(metrics: &Metrics) {
     if let Some(path) = metrics.obstruct_persistence_once.lock().unwrap().take() {
         std::fs::create_dir(path).unwrap();
     }
+}
+
+fn take_fault(fault: &Mutex<Option<String>>, path: &str) -> bool {
+    fault
+        .lock()
+        .unwrap()
+        .take_if(|selected| selected == path)
+        .is_some()
 }
 
 fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body: String) {
@@ -121,24 +133,8 @@ fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body
         metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
     }
     thread::sleep(Duration::from_millis(150));
-    let fail = metrics
-        .fail_once
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|selected| selected == &path);
-    if fail {
-        *metrics.fail_once.lock().unwrap() = None;
-    }
-    let malformed = metrics
-        .malformed_once
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|selected| selected == &path);
-    if malformed {
-        *metrics.malformed_once.lock().unwrap() = None;
-    }
+    let fail = take_fault(&metrics.fail_once, &path);
+    let malformed = take_fault(&metrics.malformed_once, &path);
     if is_heavy {
         metrics.heavy.fetch_sub(1, Ordering::SeqCst);
     }

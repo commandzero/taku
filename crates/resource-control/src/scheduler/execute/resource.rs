@@ -1,7 +1,7 @@
 use super::persistence::{MutationOutcome, replace_observation};
 use super::{Executor, failed_mutation};
 use crate::canonical::{canonical_id, pointer_string, write_canonical_resource};
-use crate::observe::load_observation;
+use crate::observe::{is_transformation_conflict, load_observation};
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
 use crate::transport::{
@@ -17,6 +17,9 @@ impl Executor<'_> {
             return task.report(self.environment, "resumed_success");
         }
         let outcome = self.journaled_mutation(&[key], || match request(self, task) {
+            Err(error) if task.item.pending && is_transformation_conflict(&error) => {
+                MutationOutcome::PersistenceFailed
+            }
             Err(_) => MutationOutcome::Unconfirmed("transformation_conflict"),
             Ok(RemoteResult::Success(values)) => self
                 .persist_write(task, values)
@@ -44,7 +47,7 @@ impl Executor<'_> {
         if task.item.pending
             && mapped.is_none_or(|value| canonical_id(value, &task.resource_type).is_none())
         {
-            return Ok(MutationOutcome::Unconfirmed("creation_conflict"));
+            return Ok(MutationOutcome::PersistenceFailed);
         }
         let _guard = self.persistence.lock().unwrap();
         if task.item.pending {

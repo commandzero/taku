@@ -326,7 +326,7 @@ Configure `application_source.location` in `.taku/project.yaml`, run `taku app r
 - Push checks selected uncommitted and untracked inputs independently. Automation defaults both to `block` unless explicitly overridden.
 - Serial Operations never overlap each other. Parallel Operations share the remaining capacity under `max_requests`.
 - Confirmed Push outcomes are journaled durably. An identical retry skips successes; changed inputs cannot resume an incomplete plan.
-- A Push result of `remote_success_local_persistence_failed` means the Target confirmed the operation but Taku could not finish saving its local state. When the journal contains an operation without a recorded local completion, Push blocks further mutations in that Environment. Inspect the journal and reconcile with the Target before using `--new-plan`.
+- A Push result of `remote_success_local_persistence_failed` means the Target confirmed the operation but Taku could not record its local completion. This includes a successful Create whose Target-assigned Resource ID could not be recorded. Push blocks further mutations in that Environment if the journal contains an operation without a recorded local completion. Inspect the journal and reconcile with the Target before using `--new-plan`.
 - Failures block dependent Resource Types while independent work continues. Taku promises neither cross-API atomicity nor rollback.
 
 ## License

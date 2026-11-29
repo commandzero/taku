@@ -1,6 +1,7 @@
 use super::{Fake, output, run, setup};
 use serde_json::Value;
 use std::fs;
+use std::sync::atomic::Ordering;
 use tempfile::TempDir;
 
 const JOURNAL: &str = ".taku/journals/dev/push.yaml";
@@ -112,6 +113,61 @@ fn delete_journal_failure_blocks_replay_after_the_marker_was_consumed() {
     );
 }
 
+#[test]
+fn confirmed_create_without_a_returned_identity_blocks_replay() {
+    for operation in [
+        PendingCreate::ResourceResponse,
+        PendingCreate::StatusResponse,
+    ] {
+        let fake = Fake::start(None);
+        let project = pending_create_project(&fake, operation, &["l1"]);
+        let args = push_args(&["es", "light"]);
+
+        assert_persistence_failure(&project, &args, 1);
+        assert_replay_blocked(&fake, &project, &args, &["pending:es/light/l1.json:write"]);
+        assert_eq!(fake.metrics.counts.lock().unwrap()["POST /light"], 1);
+    }
+}
+
+#[test]
+fn confirmed_pending_batch_keeps_every_member_in_flight() {
+    let fake = Fake::start(None);
+    let project = pending_create_project(&fake, PendingCreate::Batch, &["l1", "l2"]);
+    let args = push_args(&["es", "light"]);
+
+    assert_persistence_failure(&project, &args, 2);
+    assert_replay_blocked(
+        &fake,
+        &project,
+        &args,
+        &[
+            "pending:es/light/l1.json:write",
+            "pending:es/light/l2.json:write",
+        ],
+    );
+    assert_eq!(fake.metrics.counts.lock().unwrap()["POST /light"], 1);
+}
+
+#[test]
+fn already_absent_delete_reports_journal_failure_without_sending_delete() {
+    let fake = Fake::start(Some("/dependent/d1"));
+    let project = setup(&fake, true, true);
+    run(&project, &["remove", "es", "dependent", "d1"]);
+    let args = push_args(&["es", "dependent", "d1"]);
+    assert_eq!(output(&project, &args).status.code(), Some(4));
+
+    fake.metrics.reads_absent.store(true, Ordering::SeqCst);
+    fs::create_dir(project.path().join(JOURNAL_STAGING)).unwrap();
+    let result = output(&project, &args);
+    assert_eq!(result.status.code(), Some(4));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["result"][0]["outcome"], "journal_persistence_failed");
+    assert_eq!(
+        fake.metrics.counts.lock().unwrap()["DELETE /dependent/d1"],
+        1
+    );
+}
+
 fn push_args<'a>(scope: &[&'a str]) -> Vec<&'a str> {
     let mut args = PUSH.to_vec();
     args.extend_from_slice(scope);
@@ -168,4 +224,57 @@ fn configure_batch_write(project: &TempDir) {
     fs::remove_file(project.path().join(CACHE)).unwrap();
     fs::remove_file(project.path().join(".taku/baselines/dev/es.yaml")).unwrap();
     run(project, &["fetch"]);
+}
+
+enum PendingCreate {
+    ResourceResponse,
+    StatusResponse,
+    Batch,
+}
+
+fn pending_create_project(fake: &Fake, operation: PendingCreate, ids: &[&str]) -> TempDir {
+    let project = setup(fake, false, false);
+    let operation = match operation {
+        PendingCreate::ResourceResponse => "{ method: POST, path: /light, response: resource }",
+        PendingCreate::StatusResponse => "{ method: POST, path: /light, response: status }",
+        PendingCreate::Batch => {
+            "{ method: POST, path: /light, cardinality: many, bundle: {shape: list, format: json} }"
+        }
+    };
+    let definition = format!(
+        r#"schema_version: 1
+version: test-definition
+application: {{ name: elasticsearch, version: ">=9.0.0, <10.0.0" }}
+resource_types:
+  light:
+    - id: {{ pointer: /id, scope: target }}
+      display_name: {{ pointer: /name, strategy: name }}
+      write_intent: create
+      operations:
+        read: {{ method: GET, path: "/light/{{id}}" }}
+        create: {operation}
+"#
+    );
+    fs::write(
+        project
+            .path()
+            .join(".taku/applications/elasticsearch/version-9.yaml"),
+        definition,
+    )
+    .unwrap();
+    let directory = project.path().join("es/light");
+    fs::remove_dir_all(&directory).unwrap();
+    fs::create_dir(&directory).unwrap();
+    for id in ids {
+        fs::write(
+            directory.join(format!("{id}.json")),
+            format!(r#"{{"name":"{id}"}}"#),
+        )
+        .unwrap();
+    }
+    fs::remove_file(project.path().join(CACHE)).unwrap();
+    fs::remove_file(project.path().join(".taku/baselines/dev/es.yaml")).unwrap();
+    fake.metrics.reads_absent.store(true, Ordering::SeqCst);
+    run(&project, &["fetch", "es", "light"]);
+    project
 }

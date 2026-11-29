@@ -6,9 +6,9 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
-- Report when a remote Push operation succeeds but local persistence fails. Require an explicit new plan before Push can proceed after an operation lacks a recorded local completion.
 - Exclude Kibana Skill `experimental` and Agent `created_by`/`type` response fields from create and update payloads, including when Resource metadata tracking is enabled.
 - Return an I/O error instead of panicking when a data-report output pipe closes.
+- Report when a remote Push operation succeeds but local persistence fails. Require an explicit new plan before Push can proceed after an operation lacks a recorded local completion.
 - Correct the domain glossary to describe parallel scheduling as the default.
 - Align CI with Agent + Copilot + Author approval instead of requiring an independent human GitHub review, while retaining trusted-base contract checks and read-only credentials.
 - Generate and validate numbered documentation indexes consistently with the adopted repository format while keeping trusted-base checks read-only.

@@ -13,14 +13,21 @@ impl Executor<'_> {
         let outcome = if self.journal.completed(&keys[0]) {
             "resumed_success"
         } else if task.remote_absent {
-            fs::remove_file(&task.path)
-                .map_err(anyhow::Error::from)
-                .and_then(|()| self.journal.finish(&keys, true))
-                .map_or("failed", |()| "already_absent")
+            self.consume_absent_marker(task, &keys)
         } else {
             self.journaled_mutation(&keys, || self.delete_remote(task))
         };
         deletion_report(self.environment, &task.marker, outcome)
+    }
+
+    fn consume_absent_marker(&self, task: &PreparedDeletion, keys: &[String]) -> &'static str {
+        if fs::remove_file(&task.path).is_err() {
+            return "failed";
+        }
+        self.journal.finish(keys, true).map_or(
+            PushResult::JOURNAL_PERSISTENCE_FAILED,
+            |()| "already_absent",
+        )
     }
 
     fn delete_remote(&self, task: &PreparedDeletion) -> MutationOutcome {
