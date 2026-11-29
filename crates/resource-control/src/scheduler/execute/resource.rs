@@ -1,13 +1,18 @@
 use super::{Executor, failed_mutation};
-use crate::canonical::{canonical_id, pointer_string, write_canonical_resource};
-use crate::observe::{load_observation, save_observation};
+use crate::canonical::{canonical_bytes, canonical_id, pointer_string, write_canonical_resource};
+use crate::observe::{Observation, hash, load_observation, save_observation};
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
 use crate::transport::{
     INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute, outbound, remove_pointer,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::Value;
+
+struct ResourceResponse<'a> {
+    value: &'a Value,
+    guard: Option<String>,
+}
 
 impl Executor<'_> {
     pub(super) fn write_one(&self, task: &PreparedResource) -> Result<PushResult> {
@@ -19,7 +24,7 @@ impl Executor<'_> {
         let outcome = match remote {
             Err(_) => "transformation_conflict",
             Ok(RemoteResult::Success(values)) => self.persist_write(task, &key, values)?,
-            Ok(failure) => failed_mutation(failure, task.resource_type.write_intent),
+            Ok(failure) => failed_mutation(failure, task.operation_kind),
         };
         Ok(task.report(self.environment, outcome))
     }
@@ -36,23 +41,52 @@ impl Executor<'_> {
         for value in &mut values {
             remove_pointer(value, INTERNAL_GUARD_POINTER)?;
         }
-        let mapped = single_response(task, &values);
-        if task.item.pending
-            && mapped.is_none_or(|value| canonical_id(value, &task.resource_type).is_none())
-        {
-            return Ok("creation_conflict");
-        }
+        let response = single_response(task, &values).map(|value| ResourceResponse {
+            value,
+            guard: response_guard,
+        });
         let _guard = self.persistence.lock().unwrap();
         if task.item.pending {
-            write_canonical_resource(
-                &self.root.join(&task.item.path),
-                &values[0],
-                &task.resource_type,
-            )?;
+            let Some(response) = response else {
+                return Ok("creation_conflict");
+            };
+            let Some(id) = canonical_id(response.value, &task.resource_type) else {
+                return Ok("creation_conflict");
+            };
+            self.persist_create(task, id, response)?;
+        } else {
+            update_observation(task, response)?;
         }
-        update_observation(task, mapped, response_guard)?;
         self.record_success(key)?;
         Ok("success")
+    }
+
+    fn persist_create(
+        &self,
+        task: &PreparedResource,
+        id: String,
+        response: ResourceResponse<'_>,
+    ) -> Result<()> {
+        let mut observation = load_observation(&task.observation_path)?;
+        let pending = observation
+            .resources
+            .remove(&task.item.id)
+            .context("pending Resource is absent from Observed State")?;
+        let created = Observation {
+            local_hash: hash(&canonical_bytes(response.value)?),
+            local_value: Some(response.value.clone()),
+            present: true,
+            value: Some(response.value.clone()),
+            guard: response.guard,
+            ..pending
+        };
+        observation.resources.insert(id, created);
+        write_canonical_resource(
+            &self.root.join(&task.item.path),
+            response.value,
+            &task.resource_type,
+        )?;
+        save_observation(&task.observation_path, &observation)
     }
 }
 
@@ -93,16 +127,15 @@ fn single_response<'a>(task: &PreparedResource, values: &'a [Value]) -> Option<&
 
 fn update_observation(
     task: &PreparedResource,
-    mapped: Option<&Value>,
-    response_guard: Option<String>,
+    response: Option<ResourceResponse<'_>>,
 ) -> Result<()> {
     let mut observation = load_observation(&task.observation_path)?;
-    match mapped.filter(|_| !task.item.pending) {
-        Some(value) => {
+    match response {
+        Some(response) => {
             if let Some(entry) = observation.resources.get_mut(&task.item.id) {
-                entry.value = Some(value.clone());
+                entry.value = Some(response.value.clone());
                 entry.present = true;
-                entry.guard = response_guard;
+                entry.guard = response.guard;
             }
         }
         None => {

@@ -1,7 +1,7 @@
 use super::{reserved_canonical_pointer, transformation_pointers, valid_json_pointer};
 use crate::{
-    Bundle, Cardinality, CollectionShape, NamespacePath, Operation, OperationBody, PayloadFormat,
-    ResponseMapping,
+    Bundle, Cardinality, CollectionShape, NamespacePath, Operation, OperationBody, Pagination,
+    PayloadFormat, ResponseMapping,
 };
 use anyhow::{Context, Result, bail};
 
@@ -68,6 +68,7 @@ impl OperationValidation<'_> {
         }
         self.validate_body()?;
         self.validate_response(observes_response)?;
+        self.validate_pagination()?;
         self.validate_bundle(requires_bundle)?;
         validate_transformations(&operation.transformations, owner)
     }
@@ -183,6 +184,21 @@ impl OperationValidation<'_> {
             bail!("{owner} map response does not support NDJSON");
         }
         Ok(())
+    }
+
+    fn validate_pagination(&self) -> Result<()> {
+        let owner = self.owner;
+        match &self.operation.pagination {
+            Some(
+                Pagination::PageSize { max_pages: 0, .. } | Pagination::Cursor { max_pages: 0, .. },
+            ) => {
+                bail!("{owner} pagination max_pages must be positive");
+            }
+            Some(Pagination::PageSize { size: 0, .. }) => {
+                bail!("{owner} pagination size must be positive");
+            }
+            _ => Ok(()),
+        }
     }
 
     fn validate_bundle(&self, requires_bundle: bool) -> Result<()> {

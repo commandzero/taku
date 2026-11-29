@@ -21,6 +21,13 @@ use std::path::{Path, PathBuf};
 
 type GroupKey = (String, Option<String>, String);
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WriteOperationKind {
+    Create,
+    Update,
+    Upsert,
+}
+
 #[derive(Clone)]
 struct PreparedResource {
     item: InventoryEntry,
@@ -28,6 +35,7 @@ struct PreparedResource {
     app: ApplicationDefinition,
     effective_resource_types: BTreeMap<String, ResourceType>,
     resource_type: ResourceType,
+    operation_kind: WriteOperationKind,
     operation: Operation,
     auth: SecretFields,
     observation_path: PathBuf,

@@ -1,5 +1,5 @@
 use super::{INTERNAL_CURSOR_POINTER, INTERNAL_GUARD_POINTER, OperationInput, RemoteResult};
-use super::{inbound, insert_pointer, remove_pointer};
+use super::{inbound, insert_pointer};
 use crate::canonical::{TAKU_ID_POINTER, canonical_id, pointer_string, sort_value};
 use crate::{Cardinality, Operation, Outcome, Pagination, PayloadFormat, ResourceType};
 use anyhow::{Context, Result, bail};
@@ -110,15 +110,12 @@ fn normalize(
     operation: &Operation,
     input: OperationInput<'_>,
 ) -> Result<Option<Value>> {
-    let mut value = decoded.value;
+    let value = decoded.value;
     let guard = resource_type
         .guard_pointer
         .as_deref()
         .and_then(|pointer| pointer_string(&value, pointer));
-    for pointer in &resource_type.sensitive_fields {
-        remove_pointer(&mut value, pointer)?;
-    }
-    value = inbound(&value, resource_type, input.metadata_track)?;
+    let mut value = inbound(&value, resource_type, input.metadata_track)?;
     let id = requested_identity(operation, input);
     let identity = reconcile_identity(
         &mut value,

@@ -1,70 +1,12 @@
 use super::pointers::{insert_pointer, remove_pointer, remove_pointers};
-use crate::canonical::{TAKU_NAMESPACE_POINTER, canonical_id, pointer_string, sort_value};
+use crate::canonical::{TAKU_NAMESPACE_POINTER, canonical_id, pointer_string};
 use crate::{Operation, ResourceType};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde_json::{Map, Value};
 
-fn apply_inbound(value: &mut Value, resource_type: &ResourceType) -> Result<()> {
-    for transformation in &resource_type.transformations {
-        match transformation {
-            crate::Transformation::Extract { pointer } => {
-                *value = value
-                    .pointer(pointer)
-                    .cloned()
-                    .context("Transformation extraction did not match")?;
-            }
-            crate::Transformation::Remove { pointer } => remove_pointer(value, pointer)?,
-            crate::Transformation::Omit { .. } => {}
-            crate::Transformation::Insert {
-                pointer,
-                value: inserted,
-            } => insert_pointer(value, pointer, inserted.clone())?,
-            crate::Transformation::EmbeddedJson { pointer } => {
-                if let Some(text) = value.pointer(pointer).and_then(Value::as_str) {
-                    let parsed: Value =
-                        json5::from_str(text).context("embedded JSON is malformed")?;
-                    insert_pointer(value, pointer, sort_value(&parsed))?;
-                }
-            }
-            // YAML is kept as source text so comments and user formatting survive a
-            // fetch/push round trip. Canonical storage renders it readably.
-            crate::Transformation::EmbeddedYaml { .. } => {}
-            crate::Transformation::SingletonMap {
-                pointer,
-                key_pointer,
-                value_pointer,
-            } => {
-                let singleton = value
-                    .pointer(pointer)
-                    .and_then(Value::as_object)
-                    .context("Singleton Map input is not an object")?;
-                if singleton.len() != 1 {
-                    bail!("Singleton Map input must contain exactly one entry");
-                }
-                let (key, document) = singleton.iter().next().unwrap();
-                let key = key.clone();
-                let document = document.clone();
-                remove_pointer(value, pointer)?;
-                insert_pointer(value, key_pointer, Value::String(key))?;
-                insert_pointer(value, value_pointer, document)?;
-            }
-        }
-    }
-    Ok(())
-}
+mod inbound;
 
-pub(crate) fn inbound(
-    value: &Value,
-    resource_type: &ResourceType,
-    metadata_track: bool,
-) -> Result<Value> {
-    let mut value = value.clone();
-    apply_inbound(&mut value, resource_type)?;
-    if !metadata_track && let Some(metadata) = &resource_type.metadata {
-        remove_pointers(&mut value, &metadata.fields)?;
-    }
-    Ok(value)
-}
+pub(crate) use inbound::inbound;
 
 pub fn outbound(
     value: &Value,

@@ -26,11 +26,15 @@ pub(super) struct FakeTarget {
 
 impl FakeTarget {
     pub(super) fn start() -> Self {
+        Self::with_pipeline(
+            json!({"id":"pipe-1","name":"Pipeline","description":"remote","processors":[],"version":"7","created_date_millis":1000,"modified_date_millis":2000,"_secret":"NEVER-PERSIST"}),
+        )
+    }
+
+    pub(super) fn with_pipeline(pipeline: Value) -> Self {
         let server = Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
-        let resource = Arc::new(Mutex::new(
-            json!({"id":"pipe-1","name":"Pipeline","description":"remote","processors":[],"version":"7","created_date_millis":1000,"modified_date_millis":2000,"_secret":"NEVER-PERSIST"}),
-        ));
+        let resource = Arc::new(Mutex::new(pipeline));
         let version = Arc::new(Mutex::new(String::from("9.1.0")));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
