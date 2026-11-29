@@ -1,34 +1,22 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
 
+/// Set the value at a JSON Pointer, creating missing object entries as needed.
+/// Array tokens must select existing elements. Traversal errors leave the document intact.
 pub fn insert_pointer(root: &mut Value, pointer: &str, inserted: Value) -> Result<()> {
-    let tokens: Vec<String> = pointer
-        .split('/')
-        .skip(1)
-        .map(|s| s.replace("~1", "/").replace("~0", "~"))
-        .collect();
-    if tokens.is_empty() {
-        *root = inserted;
-        return Ok(());
-    }
     let mut current = root;
-    for token in &tokens[..tokens.len() - 1] {
-        if !current.is_object() {
-            *current = Value::Object(Map::new());
-        }
-        current = current
-            .as_object_mut()
-            .unwrap()
-            .entry(token)
-            .or_insert_with(|| Value::Object(Map::new()));
+    for token in pointer.split('/').skip(1) {
+        current = match current {
+            Value::Object(fields) => fields
+                .entry(token.replace("~1", "/").replace("~0", "~"))
+                .or_insert_with(|| Value::Object(Map::new())),
+            Value::Array(_) => current.pointer_mut(&format!("/{token}")).with_context(|| {
+                format!("Transformation pointer {pointer:?} has no array element at {token:?}")
+            })?,
+            _ => bail!("Transformation pointer {pointer:?} cannot traverse a scalar at {token:?}"),
+        };
     }
-    if !current.is_object() {
-        bail!("Transformation pointer parent is not an object");
-    }
-    current
-        .as_object_mut()
-        .unwrap()
-        .insert(tokens.last().unwrap().clone(), inserted);
+    *current = inserted;
     Ok(())
 }
 
@@ -112,4 +100,65 @@ pub(super) fn remove_pointers(root: &mut Value, pointers: &[String]) -> Result<(
         remove_pointer(root, pointer)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::insert_pointer;
+    use serde_json::json;
+
+    #[test]
+    fn insert_pointer_traverses_nested_arrays_and_escaped_object_keys() {
+        let mut document = json!({"a/b": [[{"~key": {"keep": true}}, "inner"], "outer"]});
+
+        insert_pointer(&mut document, "/a~1b/0/0/~0key/added", json!(42)).unwrap();
+
+        assert_eq!(
+            document,
+            json!({"a/b": [[{"~key": {"keep": true, "added": 42}}, "inner"], "outer"]})
+        );
+    }
+
+    #[test]
+    fn insert_pointer_replaces_only_the_selected_array_element() {
+        let mut document = json!(["first", "old", "last"]);
+
+        insert_pointer(&mut document, "/1", json!("new")).unwrap();
+
+        assert_eq!(document, json!(["first", "new", "last"]));
+    }
+
+    #[test]
+    fn insert_pointer_preserves_numeric_object_keys() {
+        let mut document = json!({"0": {"keep": true}});
+
+        insert_pointer(&mut document, "/0/01/2", json!(42)).unwrap();
+
+        assert_eq!(document, json!({"0": {"keep": true, "01": {"2": 42}}}));
+    }
+
+    #[test]
+    fn insert_pointer_rejects_invalid_array_indexes_without_changes() {
+        let original = json!({"items": [{"keep": true}, {"keep": false}]});
+        let mut document = original.clone();
+        for index in ["", "-", "-1", "+0", "01", "2", "x", "18446744073709551616"] {
+            for suffix in ["", "/added"] {
+                let pointer = format!("/items/{index}{suffix}");
+                assert!(
+                    insert_pointer(&mut document, &pointer, json!(42)).is_err(),
+                    "{pointer}"
+                );
+                assert_eq!(document, original, "{pointer}");
+            }
+        }
+    }
+
+    #[test]
+    fn insert_pointer_rejects_traversal_into_existing_scalar_contents() {
+        let original = json!({"items": ["keep", "sibling"]});
+        let mut document = original.clone();
+
+        assert!(insert_pointer(&mut document, "/items/0/child/added", json!(42)).is_err());
+        assert_eq!(document, original);
+    }
 }

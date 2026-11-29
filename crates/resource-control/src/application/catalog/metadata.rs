@@ -1,7 +1,7 @@
 use super::{reserved_canonical_pointer, transformation_pointers, valid_json_pointer};
 use crate::FrontmatterMarkdown;
 use anyhow::{Context, Result, bail};
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub(super) fn validate_metadata(resource_type: &crate::ResourceType, name: &str) -> Result<()> {
     use crate::model::json_pointers_overlap as pointers_overlap;
@@ -78,9 +78,8 @@ pub(super) fn validate_filesystem(resource_type: &crate::ResourceType, owner: &s
         .frontmatter_markdown
         .as_ref()
         .context("frontmatter_markdown filesystem format requires its configuration")?;
-    let document = Path::new(&frontmatter.document);
-    if !relative_segment(document, &frontmatter.document) {
-        bail!("Resource Type {owner} frontmatter document must be one relative path segment");
+    if !valid_document_name(&frontmatter.document) {
+        bail!("Resource Type {owner} frontmatter document must be one normal filename segment");
     }
     for (label, pointer) in projection_pointers(frontmatter) {
         if !pointer.starts_with('/') {
@@ -97,8 +96,12 @@ pub(super) fn validate_filesystem(resource_type: &crate::ResourceType, owner: &s
     Ok(())
 }
 
-fn relative_segment(path: &Path, value: &str) -> bool {
-    !path.is_absolute() && path.components().count() == 1 && !value.is_empty()
+fn valid_document_name(name: &str) -> bool {
+    !name.contains(['/', '\\', '\0'])
+        && matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
 }
 
 fn valid_extension(extension: &str) -> bool {
