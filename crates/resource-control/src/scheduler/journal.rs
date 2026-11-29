@@ -1,8 +1,9 @@
+use super::storage::{publish, sync_parent};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -32,10 +33,15 @@ struct JournalState {
 
 impl JournalFile {
     pub(super) fn open(root: &Path, environment: &str, new_plan: bool) -> Result<Self> {
-        let directory = root.join(".taku/journals").join(environment);
+        let journals = root.join(".taku/journals");
+        let directory = journals.join(environment);
         fs::create_dir_all(&directory).context("cannot create Push Journal directory")?;
         let lock = lock_journal(&directory)?;
         let path = directory.join("push.yaml");
+        sync_parent(&journals).context("cannot sync Push Journal root")?;
+        sync_parent(&directory).context("cannot sync Push Journal Environment")?;
+        // Settle a previous rename before using the visible journal for a retry.
+        sync_parent(&path).context("cannot sync Push Journal directory")?;
         let existing = JournalState::load(&path)?;
         if !new_plan && let Some(state) = &existing {
             state.check_in_flight()?;
@@ -74,28 +80,28 @@ impl PushJournal {
     }
 
     pub(super) fn begin(&self, keys: &[String]) -> Result<()> {
-        self.update(|state| state.in_flight.extend(keys.iter().cloned()))
+        self.update(
+            |state| state.in_flight.extend(keys.iter().cloned()),
+            sync_parent,
+        )
     }
 
     pub(super) fn finish(&self, keys: &[String], completed: bool) -> Result<()> {
-        self.update(|state| {
-            for key in keys {
-                state.in_flight.remove(key);
-                if completed {
-                    state.completed.insert(key.clone(), "success".into());
-                }
-            }
-        })
+        self.update(|state| state.finish(keys, completed), sync_parent)
     }
 
-    fn update(&self, change: impl FnOnce(&mut JournalState)) -> Result<()> {
+    fn update(
+        &self,
+        change: impl FnOnce(&mut JournalState),
+        sync: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        // A later job must not publish a transition that failed to persist.
         let mut updated = state.clone();
         change(&mut updated);
-        updated.save(&self.path)?;
+        updated.publish(&self.path)?;
+        // A rename updates the visible journal even if syncing the directory fails.
         *state = updated;
-        Ok(())
+        sync(&self.path).context("cannot sync Push Journal directory")
     }
 }
 
@@ -108,8 +114,18 @@ impl JournalState {
             completed: BTreeMap::new(),
             in_flight: BTreeSet::new(),
         };
-        state.save(path)?;
+        state.publish(path)?;
+        sync_parent(path).context("cannot sync Push Journal directory")?;
         Ok(state)
+    }
+
+    fn finish(&mut self, keys: &[String], completed: bool) {
+        for key in keys {
+            self.in_flight.remove(key);
+            if completed {
+                self.completed.insert(key.clone(), "success".into());
+            }
+        }
     }
 
     fn load(path: &Path) -> Result<Option<Self>> {
@@ -143,15 +159,8 @@ impl JournalState {
         Ok(())
     }
 
-    fn save(&self, path: &Path) -> Result<()> {
-        let temporary = path.with_extension("next");
-        let mut file = File::create(&temporary).context("cannot open Push Journal staging file")?;
-        file.write_all(serde_yaml::to_string(self)?.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(temporary, path).context("cannot replace Push Journal")?;
-        #[cfg(unix)]
-        File::open(path.parent().expect("Push Journal has a parent"))?.sync_all()?;
-        Ok(())
+    fn publish(&self, path: &Path) -> Result<()> {
+        publish(path, &serde_yaml::to_string(self)?).context("cannot replace Push Journal")
     }
 }
 
@@ -166,4 +175,36 @@ fn lock_journal(directory: &Path) -> Result<File> {
     lock.try_lock()
         .context("cannot lock Push Journal; check for another running Push")?;
     Ok(lock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{JournalFile, JournalState};
+    use anyhow::bail;
+
+    #[test]
+    fn journal_tracks_published_state_when_directory_sync_fails() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".taku")).unwrap();
+        let journal = JournalFile::open(root.path(), "dev", false)
+            .unwrap()
+            .prepare("plan".into(), 1)
+            .unwrap();
+        let keys = ["resource:write".into()];
+        journal.begin(&keys).unwrap();
+
+        let result = journal.update(
+            |state| state.finish(&keys, false),
+            |_| bail!("injected directory sync failure"),
+        );
+        assert!(format!("{:#}", result.unwrap_err()).contains("injected directory sync failure"));
+        assert!(journal.state.lock().unwrap().in_flight.is_empty());
+        let visible = JournalState::load(&journal.path).unwrap().unwrap();
+        assert!(visible.in_flight.is_empty());
+        drop(journal);
+
+        // A new Push flushes the directory before reusing the journal.
+        let reloaded = JournalFile::open(root.path(), "dev", false).unwrap();
+        assert!(reloaded.existing.unwrap().in_flight.is_empty());
+    }
 }

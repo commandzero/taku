@@ -2,6 +2,7 @@ mod execute;
 mod git_state;
 mod journal;
 mod prepare;
+mod storage;
 
 pub use git_state::push_confirmation_required;
 use git_state::{GitPolicyCheck, enforce_git, git_revision};

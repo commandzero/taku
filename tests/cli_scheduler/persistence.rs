@@ -131,7 +131,7 @@ fn confirmed_create_without_a_returned_identity_blocks_replay() {
 
 #[test]
 fn confirmed_pending_batch_keeps_every_member_in_flight() {
-    let fake = Fake::start(None);
+    let fake = Fake::start_malformed("/light");
     let project = pending_create_project(&fake, PendingCreate::Batch, &["l1", "l2"]);
     let args = push_args(&["es", "light"]);
 
@@ -146,6 +146,28 @@ fn confirmed_pending_batch_keeps_every_member_in_flight() {
         ],
     );
     assert_eq!(fake.metrics.counts.lock().unwrap()["POST /light"], 1);
+}
+
+#[test]
+fn malformed_successful_write_response_blocks_replay_and_keeps_independent_success() {
+    let fake = Fake::start_malformed("/light/l2");
+    let project = setup(&fake, false, false);
+
+    let result = output(&project, PUSH);
+    assert_eq!(result.status.code(), Some(4));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["result"][0]["id"], "l1");
+    assert_eq!(report["result"][0]["outcome"], "success");
+    assert_eq!(report["result"][1]["id"], "l2");
+    assert_eq!(
+        report["result"][1]["outcome"],
+        "remote_success_local_persistence_failed"
+    );
+
+    assert_replay_blocked(&fake, &project, PUSH, &["es/-/light/l2:write"]);
+    let counts = fake.metrics.counts.lock().unwrap();
+    assert_eq!(counts["PUT /light/l1"], 1);
+    assert_eq!(counts["PUT /light/l2"], 1);
 }
 
 #[test]

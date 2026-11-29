@@ -34,7 +34,7 @@ impl Executor<'_> {
 
     fn batch_outcome(&self, pending: &[PreparedResource]) -> MutationOutcome {
         match batch_request(self, pending) {
-            Err(_) => MutationOutcome::Unconfirmed("transformation_conflict"),
+            Err(error) => MutationOutcome::from_write_error(&error),
             Ok(RemoteResult::Success(_)) if pending.iter().any(|task| task.item.pending) => {
                 MutationOutcome::PersistenceFailed
             }

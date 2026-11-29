@@ -1,8 +1,8 @@
 use super::Executor;
-use crate::observe::{ObservationFile, save_observation};
+use crate::observe::{ObservationFile, is_transformation_conflict};
 use crate::reconcile::PushResult;
-use anyhow::Result;
-use std::fs;
+use crate::scheduler::storage::{publish, sync_parent};
+use anyhow::{Error, Result};
 use std::path::Path;
 
 pub(super) enum MutationOutcome {
@@ -11,11 +11,20 @@ pub(super) enum MutationOutcome {
     PersistenceFailed,
 }
 
+impl MutationOutcome {
+    pub(super) fn from_write_error(error: &Error) -> Self {
+        // Transport marks response transformation errors after a successful mutation.
+        if is_transformation_conflict(error) {
+            Self::PersistenceFailed
+        } else {
+            Self::Unconfirmed("transformation_conflict")
+        }
+    }
+}
+
 pub(super) fn replace_observation(path: &Path, observation: &ObservationFile) -> Result<()> {
-    let staging = path.with_extension("next");
-    save_observation(&staging, observation)?;
-    fs::rename(staging, path)?;
-    Ok(())
+    publish(path, &serde_yaml::to_string(observation)?)?;
+    sync_parent(path)
 }
 
 impl Executor<'_> {

@@ -105,7 +105,14 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
                 .respond(Response::empty(if fail { 400 } else { 204 }))
                 .unwrap();
         }
-        Method::Post => request.respond(Response::from_string(body)).unwrap(),
+        Method::Post => {
+            let body = if take_fault(&metrics.malformed_once, &path) {
+                "{".into()
+            } else {
+                body
+            };
+            request.respond(Response::from_string(body)).unwrap();
+        }
         _ => handle_read(request, &metrics, &path),
     }
 }
@@ -425,37 +432,6 @@ fn push_journals_reject_unknown_schema_versions() {
 
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("schema version"));
-}
-
-#[test]
-fn response_transformation_conflicts_do_not_abort_independent_resources() {
-    let fake = Fake::start_malformed("/light/l2");
-    let project = setup(&fake, false, false);
-
-    let output = output(
-        &project,
-        &["push", "--untracked", "allow", "--uncommitted", "allow"],
-    );
-
-    assert_eq!(output.status.code(), Some(4));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "l1" && item["outcome"] == "success")
-    );
-    assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "l2" && item["outcome"] == "transformation_conflict")
-    );
-    let counts = fake.metrics.counts.lock().unwrap();
-    assert_eq!(counts["PUT /light/l1"], 1);
-    assert_eq!(counts["PUT /light/l2"], 1);
 }
 
 #[test]
