@@ -1,4 +1,7 @@
-use super::{PROJECT_FILE, SOURCE_LOCK, git_source, local_project, read_yaml, refresh_from, run};
+use super::{
+    CACHED_APPLICATION, PROJECT_FILE, SOURCE_LOCK, SOURCE_METADATA, commit, git_source,
+    local_project, read_yaml, refresh_from, run, write_definition,
+};
 use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -17,8 +20,10 @@ pause() {
     done
 }
 if [ "$1" = clone ]; then
+    "$TAKU_TEST_GIT" "$@" || exit $?
     pause clone
-elif [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ]; then
+    exit 0
+elif [ -n "$TAKU_TEST_REPLACEMENT" ] && [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ]; then
     if grep -Fq -e "$TAKU_TEST_REPLACEMENT" .taku/project.yaml; then
         pause update
     elif [ -e "$TAKU_TEST_SYNC/clone-resume" ]; then
@@ -37,7 +42,12 @@ fn explicit_update_preserves_project_edits_and_holds_the_publication_locks() {
     run(&project, &["install", "custom"]);
 
     let sync = tempfile::tempdir().unwrap();
-    let update = start_update(project.path(), replacement.path(), sync.path());
+    let update = paused_git_command(project.path(), sync.path())
+        .args(["update", "custom", "--from"])
+        .arg(replacement.path())
+        .env("TAKU_TEST_REPLACEMENT", replacement.path())
+        .spawn()
+        .unwrap();
     wait_for(&sync.path().join("clone-ready"));
     // Listing can use the current cache while Git is still cloning a replacement.
     run(&project, &["app"]);
@@ -64,11 +74,7 @@ fn explicit_update_preserves_project_edits_and_holds_the_publication_locks() {
     fs::write(sync.path().join("update-resume"), []).unwrap();
     let output = update.wait_with_output().unwrap();
 
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_success(&output);
     let config = read_yaml(&project, PROJECT_FILE);
     assert_eq!(
         config["environments"]["dev"]["targets"]["new"]["application"],
@@ -84,6 +90,59 @@ fn explicit_update_preserves_project_edits_and_holds_the_publication_locks() {
     );
 }
 
+#[test]
+fn refreshes_of_the_same_source_publish_in_clone_order() {
+    let source = git_source("1.0.0");
+    let project = local_project();
+    let initial = refresh_from(&project, &source);
+    let earlier = tempfile::tempdir().unwrap();
+    let later = tempfile::tempdir().unwrap();
+    let first = paused_git_command(project.path(), earlier.path())
+        .args(["app", "refresh"])
+        .spawn()
+        .unwrap();
+    wait_for(&earlier.path().join("clone-ready"));
+    let refresh_lock = project
+        .path()
+        .join(".taku/cache/application-source.refresh.lock");
+    let serialized = refresh_lock.is_file() && lock_is_held(&refresh_lock);
+
+    write_definition(
+        &source.path().join("applications/custom"),
+        "custom",
+        "2.0.0",
+    );
+    commit(source.path(), "next revision");
+    let second = paused_git_command(project.path(), later.path())
+        .args(["app", "refresh"])
+        .spawn()
+        .unwrap();
+
+    fs::write(earlier.path().join("clone-resume"), []).unwrap();
+    assert_success(&first.wait_with_output().unwrap());
+    wait_for(&later.path().join("clone-ready"));
+    fs::write(later.path().join("clone-resume"), []).unwrap();
+    assert_success(&second.wait_with_output().unwrap());
+
+    assert!(
+        serialized,
+        "The first refresh did not lock out competing clones"
+    );
+    assert_ne!(
+        read_yaml(&project, SOURCE_METADATA)["revision"],
+        initial["result"]["revision"]
+    );
+    assert_eq!(read_yaml(&project, CACHED_APPLICATION)["version"], "2.0.0");
+}
+
+fn assert_success(output: &std::process::Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn lock_is_held(path: &Path) -> bool {
     let file = fs::File::options()
         .read(true)
@@ -93,7 +152,7 @@ fn lock_is_held(path: &Path) -> bool {
     matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
-fn start_update(project: &Path, replacement: &Path, sync: &Path) -> std::process::Child {
+fn paused_git_command(project: &Path, sync: &Path) -> Command {
     let original_paths = env::var_os("PATH").unwrap();
     let git = env::split_paths(&original_paths)
         .map(|directory| directory.join("git"))
@@ -106,18 +165,15 @@ fn start_update(project: &Path, replacement: &Path, sync: &Path) -> std::process
         std::iter::once(sync.to_path_buf()).chain(env::split_paths(&original_paths)),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_taku"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_taku"));
+    command
         .current_dir(project)
-        .args(["update", "custom", "--from"])
-        .arg(replacement)
         .env("PATH", paths)
         .env("TAKU_TEST_GIT", git)
         .env("TAKU_TEST_SYNC", sync)
-        .env("TAKU_TEST_REPLACEMENT", replacement)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+        .stderr(Stdio::piped());
+    command
 }
 
 fn wait_for(path: &Path) {

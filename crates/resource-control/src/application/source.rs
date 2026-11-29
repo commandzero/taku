@@ -30,6 +30,12 @@ pub(super) fn refresh_and_lock(
     root: &Path,
     from: Option<&str>,
 ) -> Result<(fs::File, RefreshResult)> {
+    let project_path = root.join(".taku/project.yaml");
+    fs::metadata(&project_path).context("not a Taku Project")?;
+    let cache_parent = root.join(".taku/cache");
+    fs::create_dir_all(&cache_parent)?;
+    // Serialize refreshes before cloning. Cache readers use a separate publication lock.
+    let _refresh_lock = lock_source_writes(&cache_parent.join("application-source.refresh.lock"))?;
     let project = {
         let _project_lock = lock_project(root)?;
         load_project(root)?
@@ -38,26 +44,17 @@ pub(super) fn refresh_and_lock(
         .map(str::to_owned)
         .or_else(|| project.application_source.map(|source| source.location))
         .context("no Git Application Source is configured")?;
-    let cache_parent = root.join(".taku/cache");
-    fs::create_dir_all(&cache_parent)?;
     let staging = tempfile::Builder::new()
         .prefix("application-source.next-")
         .tempdir_in(&cache_parent)?;
     let result = prepare_source(location, staging.path())?;
 
-    let lock = fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(source_lock_path(root))?;
-    lock.lock()
-        .context("failed to lock Application Source Cache")?;
+    let lock = lock_source_writes(&source_lock_path(root))?;
     // Project writers take only the Project lock. Refresh takes it after the source lock.
     let _project_lock = lock_project(root)?;
     let current = load_project(root)?;
 
-    // An explicit switch may have completed while a configured refresh was cloning.
+    // A manual Project edit can change the source while Git is cloning.
     if from.is_none()
         && current
             .application_source
@@ -68,7 +65,6 @@ pub(super) fn refresh_and_lock(
     }
     let persist_source = || -> Result<()> {
         if from.is_some() {
-            let project_path = root.join(".taku/project.yaml");
             stage_source_config(&project_path, current, &result.source)?
                 .persist(&project_path)
                 .context("failed to write Project metadata")?;
@@ -77,6 +73,22 @@ pub(super) fn refresh_and_lock(
     };
     publish_source(staging, &cache_root(root), persist_source)?;
     Ok((lock, result))
+}
+
+fn lock_source_writes(path: &Path) -> Result<fs::File> {
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    lock.lock().with_context(|| {
+        format!(
+            "failed to acquire Application Source lock {}",
+            path.display()
+        )
+    })?;
+    Ok(lock)
 }
 
 fn source_lock_path(root: &Path) -> PathBuf {
