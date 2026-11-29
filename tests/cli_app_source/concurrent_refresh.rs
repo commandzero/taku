@@ -18,15 +18,18 @@ pause() {
 }
 if [ "$1" = clone ]; then
     pause clone
-elif [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ] &&
-    grep -Fq -e "$TAKU_TEST_REPLACEMENT" .taku/project.yaml; then
-    pause update
+elif [ "$1" = rev-parse ] && [ "$2" = --show-toplevel ]; then
+    if grep -Fq -e "$TAKU_TEST_REPLACEMENT" .taku/project.yaml; then
+        pause update
+    elif [ -e "$TAKU_TEST_SYNC/clone-resume" ]; then
+        pause publish
+    fi
 fi
 exec "$TAKU_TEST_GIT" "$@"
 "#;
 
 #[test]
-fn explicit_update_preserves_project_edits_and_holds_the_source_lock() {
+fn explicit_update_preserves_project_edits_and_holds_the_publication_locks() {
     let source = git_source("1.0.0");
     let replacement = git_source("2.0.0");
     let project = local_project();
@@ -51,11 +54,13 @@ fn explicit_update_preserves_project_edits_and_holds_the_source_lock() {
     );
     fs::write(sync.path().join("clone-resume"), []).unwrap();
 
+    wait_for(&sync.path().join("publish-ready"));
+    let project_lock_is_held = lock_is_held(&project.path().join(".taku/cache/project.lock"));
+    fs::write(sync.path().join("publish-resume"), []).unwrap();
+
     // Compatibility validation runs after publication, while Update still consumes the source.
     wait_for(&sync.path().join("update-ready"));
-    let lock = fs::File::open(project.path().join(SOURCE_LOCK)).unwrap();
-    let lock_is_held = matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock));
-    drop(lock);
+    let source_lock_is_held = lock_is_held(&project.path().join(SOURCE_LOCK));
     fs::write(sync.path().join("update-resume"), []).unwrap();
     let output = update.wait_with_output().unwrap();
 
@@ -70,9 +75,22 @@ fn explicit_update_preserves_project_edits_and_holds_the_source_lock() {
         "custom"
     );
     assert!(
-        lock_is_held,
+        project_lock_is_held,
+        "Refresh reloaded Project metadata without holding the Project lock"
+    );
+    assert!(
+        source_lock_is_held,
         "Update released the source lock before consuming its cache"
     );
+}
+
+fn lock_is_held(path: &Path) -> bool {
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
 fn start_update(project: &Path, replacement: &Path, sync: &Path) -> std::process::Child {

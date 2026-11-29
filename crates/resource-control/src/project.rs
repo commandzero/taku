@@ -57,10 +57,6 @@ pub fn initialize(
         bail!("Single layout requires exactly one Environment");
     }
     let taku_dir = root.join(".taku");
-    let project_path = taku_dir.join("project.yaml");
-    if project_path.exists() {
-        bail!("Project is already initialized");
-    }
     let mut environments = BTreeMap::new();
     for name in &environment_names {
         if name.is_empty()
@@ -72,6 +68,10 @@ pub fn initialize(
         }
     }
     fs::create_dir_all(&taku_dir).context("failed to create .taku directory")?;
+    let _project_lock = lock_project(&root)?;
+    if taku_dir.join("project.yaml").exists() {
+        bail!("Project is already initialized");
+    }
     let project = Project {
         schema_version: SCHEMA_VERSION,
         layout,
@@ -110,7 +110,23 @@ pub fn load_project(root: &Path) -> Result<Project> {
     Ok(project)
 }
 
-pub fn save_project(root: &Path, project: &Project) -> Result<()> {
+pub(crate) fn lock_project(root: &Path) -> Result<fs::File> {
+    let taku_dir = root.join(".taku");
+    fs::metadata(&taku_dir).context("not a Taku Project")?;
+    let cache = taku_dir.join("cache");
+    fs::create_dir_all(&cache).context("failed to create Project lock directory")?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache.join("project.lock"))
+        .context("failed to open Project lock")?;
+    lock.lock().context("failed to lock Project metadata")?;
+    Ok(lock)
+}
+
+fn save_project(root: &Path, project: &Project) -> Result<()> {
     let yaml = serde_yaml::to_string(project).context("failed to serialize Project")?;
     fs::write(root.join(".taku/project.yaml"), yaml).context("failed to write Project metadata")
 }
@@ -183,6 +199,7 @@ pub fn add_target(
     url: &str,
 ) -> Result<TargetConfig> {
     let root = git_root(root)?;
+    let _project_lock = lock_project(&root)?;
     let mut project = load_project(&root)?;
     let env_name = current_environment(&root, &project, environment)?;
     if !root
@@ -212,6 +229,7 @@ pub fn add_target(
 
 pub fn rename_target(root: &Path, environment: Option<&str>, old: &str, new: &str) -> Result<()> {
     let root = git_root(root)?;
+    let _project_lock = lock_project(&root)?;
     let mut project = load_project(&root)?;
     let env_name = current_environment(&root, &project, environment)?;
     let env = project.environments.get_mut(&env_name).unwrap();

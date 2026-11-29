@@ -1,6 +1,7 @@
 use super::ApplicationCandidate;
 use super::RefreshResult;
 use super::bundle::{ApplicationBundle, embedded_application, read_bundle_directory};
+use crate::project::lock_project;
 use crate::{ApplicationSourceConfig, Project, SCHEMA_VERSION, git_root, load_project};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,10 @@ pub(super) fn refresh_and_lock(
     root: &Path,
     from: Option<&str>,
 ) -> Result<(fs::File, RefreshResult)> {
-    let project = load_project(root)?;
+    let project = {
+        let _project_lock = lock_project(root)?;
+        load_project(root)?
+    };
     let location = from
         .map(str::to_owned)
         .or_else(|| project.application_source.map(|source| source.location))
@@ -49,19 +53,21 @@ pub(super) fn refresh_and_lock(
         .open(source_lock_path(root))?;
     lock.lock()
         .context("failed to lock Application Source Cache")?;
+    // Project writers take only the Project lock. Refresh takes it after the source lock.
+    let _project_lock = lock_project(root)?;
+    let current = load_project(root)?;
 
     // An explicit switch may have completed while a configured refresh was cloning.
     if from.is_none()
-        && load_project(root)?
+        && current
             .application_source
+            .as_ref()
             .is_none_or(|source| source.location != result.source)
     {
         bail!("configured Git Application Source changed during Refresh; retry");
     }
     let persist_source = || -> Result<()> {
         if from.is_some() {
-            // Keep Project edits made while Git was cloning or validating the candidate.
-            let current = load_project(root)?;
             let project_path = root.join(".taku/project.yaml");
             stage_source_config(&project_path, current, &result.source)?
                 .persist(&project_path)
