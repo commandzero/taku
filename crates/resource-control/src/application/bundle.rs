@@ -191,3 +191,50 @@ pub(super) fn supported_versions(definition: &ApplicationDefinition) -> Vec<Stri
 pub(super) fn embedded_names() -> impl Iterator<Item = String> {
     EmbeddedApplications::iter().filter_map(|path| path.split('/').next().map(str::to_owned))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{embedded_application, parse_bundle};
+
+    fn load_with_frontmatter_document(document: &str) -> anyhow::Result<()> {
+        let mut files = embedded_application("kibana").unwrap().files;
+        let bytes = files.get_mut("version-9.yaml").unwrap();
+        let mut catalog: serde_yaml::Value = serde_yaml::from_slice(bytes).unwrap();
+        catalog["resource_types"]["skills"][0]["filesystem"]["frontmatter_markdown"]["document"] =
+            serde_yaml::Value::String(document.into());
+        *bytes = serde_yaml::to_string(&catalog).unwrap().into_bytes();
+        parse_bundle("kibana", files).map(|_| ())
+    }
+
+    #[test]
+    fn accepts_a_frontmatter_document_filename() {
+        load_with_frontmatter_document("notes.md").unwrap();
+    }
+
+    #[test]
+    fn rejects_frontmatter_document_paths_that_are_not_filenames() {
+        for document in [
+            ".",
+            "..",
+            "",
+            "subdir/notes.md",
+            "subdir\\notes.md",
+            "notes.md/",
+            "notes.md\\",
+            "notes.md/.",
+            "/notes.md",
+            "C:\\notes.md",
+            "notes\0.md",
+        ] {
+            let Err(error) = load_with_frontmatter_document(document) else {
+                panic!("catalog accepted document {document:?}");
+            };
+            assert!(
+                error.to_string().contains(
+                    "Resource Type skills frontmatter document must be one normal filename segment"
+                ),
+                "unexpected error for {document:?}: {error:#}"
+            );
+        }
+    }
+}
