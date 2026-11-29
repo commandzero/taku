@@ -36,16 +36,28 @@ pub(super) fn promote(
         bail!("Single-layout Promotion requires explicit source and destination Projects");
     }
     let destination = current_environment(&root, &project, to_environment)?;
+    let destination_config = &project.environments[&destination];
     let source = from_environment
-        .map(str::to_owned)
-        .or_else(|| project.environments[&destination].from.clone())
+        .or(destination_config.from.as_deref())
         .context("destination Environment has no upstream `from` mapping")?;
-    let targets = &project.environments[&destination].targets;
-    let pairs = target_pairs(targets, from_target, to_target);
+    let source_targets = &project
+        .environments
+        .get(source)
+        .with_context(|| format!("unknown Environment {source}"))?
+        .targets;
+    if let Some(from) = from_target {
+        require_target(source_targets, source, from)?;
+    }
+    let pairs = target_pairs(
+        &destination_config.targets,
+        &destination,
+        from_target,
+        to_target,
+    )?;
     let mut out = Vec::new();
     for (from, to) in pairs {
         let route = PromotionRoute {
-            from_environment: &source,
+            from_environment: source,
             from_target: &from,
             to: Destination {
                 root: &root,
@@ -54,21 +66,23 @@ pub(super) fn promote(
                 target: &to,
             },
         };
-        route.promote_in_project(&mut out)?;
+        route.promote_in_project(source_targets, &mut out)?;
     }
     Ok(out)
 }
 
 fn target_pairs(
     targets: &BTreeMap<String, TargetConfig>,
+    environment: &str,
     from_target: Option<&str>,
     to_target: Option<&str>,
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>> {
     if let Some(to) = to_target {
-        let from = targets[to].from.as_deref().or(from_target).unwrap_or(to);
-        return vec![(from.to_owned(), to.to_owned())];
+        let target = require_target(targets, environment, to)?;
+        let from = target.from.as_deref().or(from_target).unwrap_or(to);
+        return Ok(vec![(from.to_owned(), to.to_owned())]);
     }
-    targets
+    Ok(targets
         .iter()
         .filter_map(|(to, target)| {
             let from = target.from.as_deref().unwrap_or(to);
@@ -76,7 +90,17 @@ fn target_pairs(
                 .is_none_or(|filter| from == filter)
                 .then(|| (from.to_owned(), to.clone()))
         })
-        .collect()
+        .collect())
+}
+
+fn require_target<'a>(
+    targets: &'a BTreeMap<String, TargetConfig>,
+    environment: &str,
+    name: &str,
+) -> Result<&'a TargetConfig> {
+    targets
+        .get(name)
+        .with_context(|| format!("unknown Target {name} in Environment {environment}"))
 }
 
 pub fn promote_projects(
@@ -132,9 +156,8 @@ fn cross_project_types(
     source: &Destination<'_>,
     destination: &Destination<'_>,
 ) -> Result<ResolvedApplication> {
-    let source_target = &source.project.environments[source.environment].targets[source.target];
-    let destination_target =
-        &destination.project.environments[destination.environment].targets[destination.target];
+    let source_target = source.target_config()?;
+    let destination_target = destination.target_config()?;
     if source_target.application != destination_target.application {
         bail!("Promotion Targets use incompatible Applications");
     }
@@ -186,16 +209,16 @@ struct PromotionRoute<'a> {
 }
 
 impl PromotionRoute<'_> {
-    fn promote_in_project(&self, out: &mut Vec<PromotionResult>) -> Result<()> {
-        let Some(source) = self.to.project.environments[self.from_environment]
-            .targets
-            .get(self.from_target)
-        else {
+    fn promote_in_project(
+        &self,
+        source_targets: &BTreeMap<String, TargetConfig>,
+        out: &mut Vec<PromotionResult>,
+    ) -> Result<()> {
+        let Some(source) = source_targets.get(self.from_target) else {
             out.push(self.result(None, "skipped_unresolved"));
             return Ok(());
         };
-        let destination =
-            &self.to.project.environments[self.to.environment].targets[self.to.target];
+        let destination = self.to.target_config()?;
         if source.application != destination.application {
             bail!(
                 "Promotion Targets {} and {} use incompatible Applications",
@@ -272,6 +295,14 @@ impl PromotionRoute<'_> {
 }
 
 impl Destination<'_> {
+    fn target_config(&self) -> Result<&TargetConfig> {
+        require_target(
+            &self.project.environments[self.environment].targets,
+            self.environment,
+            self.target,
+        )
+    }
+
     fn normalize(
         &self,
         item: &InventoryEntry,
