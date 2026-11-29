@@ -115,6 +115,131 @@ fn write_definition(path: &std::path::Path, name: &str, definition_version: &str
     .unwrap();
 }
 
+fn local_project() -> TempDir {
+    let project = tempfile::tempdir().unwrap();
+    git_init(project.path());
+    run(
+        &project,
+        &["init", "--layout", "single", "--environment", "dev"],
+    );
+    project
+}
+
+fn git_source(version: &str) -> TempDir {
+    let source = tempfile::tempdir().unwrap();
+    git_init(source.path());
+    let app = source.path().join("applications/custom");
+    std::fs::create_dir_all(&app).unwrap();
+    write_definition(&app, "custom", version);
+    commit(source.path(), version);
+    source
+}
+
+fn refresh_from(project: &TempDir, source: &TempDir) -> Value {
+    run(
+        project,
+        &["app", "refresh", "--from", source.path().to_str().unwrap()],
+    )
+}
+
+fn read_yaml(project: &TempDir, path: &str) -> Value {
+    serde_yaml::from_slice(&std::fs::read(project.path().join(path)).unwrap()).unwrap()
+}
+
+const PROJECT_FILE: &str = ".taku/project.yaml";
+const SOURCE_METADATA: &str = ".taku/cache/application-source/.source.yaml";
+const CACHED_APPLICATION: &str =
+    ".taku/cache/application-source/applications/custom/application.yaml";
+const INSTALLED_APPLICATION: &str = ".taku/applications/custom/application.yaml";
+
+fn assert_failed_replacement_preserves_source(replacement: &std::path::Path, message: &str) {
+    let source = git_source("1.0.0");
+    let project = local_project();
+    let previous = refresh_from(&project, &source);
+    let previous_config = std::fs::read_to_string(project.path().join(PROJECT_FILE)).unwrap();
+    let previous_metadata = read_yaml(&project, SOURCE_METADATA);
+
+    let failed = run_failure(
+        &project,
+        &["app", "refresh", "--from", replacement.to_str().unwrap()],
+    );
+
+    assert!(String::from_utf8_lossy(&failed.stderr).contains(message));
+    assert_eq!(
+        std::fs::read_to_string(project.path().join(PROJECT_FILE)).unwrap(),
+        previous_config
+    );
+    assert_eq!(read_yaml(&project, SOURCE_METADATA), previous_metadata);
+    run(&project, &["install", "custom"]);
+    let installed = read_yaml(&project, INSTALLED_APPLICATION);
+    assert_eq!(installed["version"], "1.0.0");
+    assert_eq!(
+        installed["installation"]["source_identity"],
+        previous["result"]["source"]
+    );
+    assert_eq!(
+        installed["installation"]["revision"],
+        previous["result"]["revision"]
+    );
+    assert_eq!(run(&project, &["app", "refresh"]), previous);
+}
+
+#[test]
+fn refresh_from_preserves_previous_source_when_clone_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    assert_failed_replacement_preserves_source(
+        &directory.path().join("missing"),
+        "failed to refresh Git Application Source",
+    );
+}
+
+#[test]
+fn refresh_from_preserves_previous_source_when_catalog_is_invalid() {
+    let invalid = git_source("2.0.0");
+    std::fs::write(
+        invalid.path().join("applications/custom/version-9.yaml"),
+        catalog("wrong-application", "2.0.0"),
+    )
+    .unwrap();
+    commit(invalid.path(), "invalid catalog");
+    assert_failed_replacement_preserves_source(
+        invalid.path(),
+        "Major Version Catalog identity wrong-application does not match custom",
+    );
+}
+
+#[test]
+fn refresh_from_replaces_the_configured_source_and_cache() {
+    let source = git_source("1.0.0");
+    let replacement = git_source("2.0.0");
+    let project = local_project();
+    refresh_from(&project, &source);
+    run(&project, &["install", "custom"]);
+
+    let refreshed = refresh_from(&project, &replacement);
+
+    let location = replacement.path().to_str().unwrap();
+    assert_eq!(
+        read_yaml(&project, PROJECT_FILE)["application_source"]["location"],
+        location
+    );
+    let metadata = read_yaml(&project, SOURCE_METADATA);
+    assert_eq!(metadata["location"], location);
+    assert_eq!(metadata["revision"], refreshed["result"]["revision"]);
+    assert_eq!(read_yaml(&project, CACHED_APPLICATION)["version"], "2.0.0");
+    assert_eq!(
+        read_yaml(&project, INSTALLED_APPLICATION)["version"],
+        "1.0.0"
+    );
+    assert_eq!(run(&project, &["app", "refresh"]), refreshed);
+
+    run(&project, &["update", "custom", "--from", location]);
+    let installed = read_yaml(&project, INSTALLED_APPLICATION);
+    assert_eq!(installed["version"], "2.0.0");
+    assert_eq!(installed["installation"]["source_identity"], location);
+    assert_eq!(installed["installation"]["revision"], metadata["revision"]);
+}
+
 #[test]
 fn refresh_install_and_update_use_an_explicit_git_source_without_implicit_refresh() {
     let source = tempfile::tempdir().unwrap();

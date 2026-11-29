@@ -1,13 +1,14 @@
 use super::ApplicationCandidate;
 use super::RefreshResult;
 use super::bundle::{ApplicationBundle, embedded_application, read_bundle_directory};
-use crate::{ApplicationSourceConfig, SCHEMA_VERSION, git_root, load_project};
+use crate::{ApplicationSourceConfig, Project, SCHEMA_VERSION, git_root, load_project};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use tempfile::{NamedTempFile, TempDir};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +20,21 @@ struct SourceMetadata {
 
 pub fn refresh_source(root: &Path, from: Option<&str>) -> Result<RefreshResult> {
     let root = git_root(root)?;
-    let mut project = load_project(&root)?;
+    let project_path = root.join(".taku/project.yaml");
+    fs::metadata(&project_path).context("not a Taku Project")?;
+    let cache_parent = root.join(".taku/cache");
+    fs::create_dir_all(&cache_parent)?;
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache_parent.join("application-source.lock"))?;
+    lock.lock()
+        .context("failed to lock Application Source Cache")?;
+
+    // Read the selected source after obtaining the lock so queued refreshes use the latest config.
+    let project = load_project(&root)?;
     let location = from
         .map(str::to_owned)
         .or_else(|| {
@@ -29,55 +44,118 @@ pub fn refresh_source(root: &Path, from: Option<&str>) -> Result<RefreshResult> 
                 .map(|s| s.location.clone())
         })
         .context("no Git Application Source is configured")?;
-    if from.is_some() {
-        project.application_source = Some(ApplicationSourceConfig {
-            location: location.clone(),
-        });
-        crate::project::save_project(&root, &project)?;
-    }
-    let parent = root.join(".taku/cache");
-    fs::create_dir_all(&parent)?;
-    let temporary = parent.join(format!("application-source.next-{}", std::process::id()));
-    if temporary.exists() {
-        fs::remove_dir_all(&temporary)?;
-    }
+    let staging = tempfile::Builder::new()
+        .prefix("application-source.next-")
+        .tempdir_in(cache_parent)?;
+    let result = prepare_source(location, staging.path())?;
+    let pending_project = from
+        .map(|_| stage_source_config(&project_path, project, &result.source))
+        .transpose()?;
+    publish_source(staging, &cache_root(&root), pending_project, &project_path)?;
+    Ok(result)
+}
+
+fn prepare_source(location: String, staging: &Path) -> Result<RefreshResult> {
+    let candidate = staging.join("source");
     let output = Command::new("git")
         .args(["clone", "--quiet", "--depth", "1", "--", &location])
-        .arg(&temporary)
+        .arg(&candidate)
         .output()
         .context("failed to run Git for Application Source")?;
     if !output.status.success() {
-        let _ = fs::remove_dir_all(&temporary);
         bail!("failed to refresh Git Application Source");
     }
     let revision_output = Command::new("git")
         .args(["rev-parse", "HEAD"])
-        .current_dir(&temporary)
+        .current_dir(&candidate)
         .output()?;
     if !revision_output.status.success() {
-        let _ = fs::remove_dir_all(&temporary);
         bail!("refreshed Application Source has no resolved revision");
     }
     let revision = String::from_utf8_lossy(&revision_output.stdout)
         .trim()
         .to_owned();
-    let applications = validate_source_tree(&temporary)?;
+    let applications = validate_source_tree(&candidate)?;
+    let metadata = staging.join(".source.yaml");
     fs::write(
-        temporary.join(".source.yaml"),
-        serde_yaml::to_string(
-            &serde_json::json!({"schema_version":1,"location":location,"revision":revision}),
-        )?,
+        &metadata,
+        serde_yaml::to_string(&SourceMetadata {
+            schema_version: SCHEMA_VERSION,
+            location: location.clone(),
+            revision: revision.clone(),
+        })?,
     )?;
-    let final_path = cache_root(&root);
-    if final_path.exists() {
-        fs::remove_dir_all(&final_path)?;
-    }
-    fs::rename(temporary, &final_path)?;
+    fs::rename(metadata, candidate.join(".source.yaml"))?;
     Ok(RefreshResult {
         source: location,
         revision,
         applications,
     })
+}
+
+fn stage_source_config(path: &Path, mut project: Project, location: &str) -> Result<NamedTempFile> {
+    project.application_source = Some(ApplicationSourceConfig {
+        location: location.to_owned(),
+    });
+    let mut staged = tempfile::Builder::new()
+        .permissions(fs::metadata(path)?.permissions())
+        .tempfile_in(
+            path.parent()
+                .expect("Project metadata has a parent directory"),
+        )?;
+    serde_yaml::to_writer(staged.as_file_mut(), &project)
+        .context("failed to stage Project metadata")?;
+    Ok(staged)
+}
+
+fn publish_source(
+    staging: TempDir,
+    cache: &Path,
+    pending_project: Option<NamedTempFile>,
+    project_path: &Path,
+) -> Result<()> {
+    let previous = staging.path().join("previous");
+    if cache.try_exists()? {
+        fs::rename(cache, &previous).context("failed to back up Application Source Cache")?;
+    }
+    let candidate = staging.path().join("source");
+    let promotion =
+        fs::rename(&candidate, cache).context("failed to replace Application Source Cache");
+    let cache_replaced = promotion.is_ok();
+    let published = promotion.and_then(|()| {
+        if let Some(pending) = pending_project {
+            pending
+                .persist(project_path)
+                .context("failed to write Project metadata")?;
+        }
+        Ok(())
+    });
+    if let Err(error) = published {
+        if let Err(rollback) = restore_cache(cache, &candidate, &previous, cache_replaced) {
+            let recovery = staging.keep();
+            return Err(error.context(format!(
+                "Application Source Cache rollback failed: {rollback}. Refresh files retained at {}",
+                recovery.display()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn restore_cache(
+    cache: &Path,
+    candidate: &Path,
+    previous: &Path,
+    cache_replaced: bool,
+) -> Result<()> {
+    if cache_replaced {
+        fs::rename(cache, candidate)?;
+    }
+    if previous.try_exists()? {
+        fs::rename(previous, cache)?;
+    }
+    Ok(())
 }
 
 pub(super) fn load_application_from_git_source(
