@@ -10,4 +10,4 @@ if [[ ! ${PR_TITLE:-} =~ $pattern ]]; then
 fi
 : "${PR_BODY:?Set PR_BODY with an OpenSpec association line}"
 : "${BASE_REF:?Set BASE_REF to the PR target commit or branch}"
-bash "$script_dir/check-openspec.sh"
+bash "$script_dir/openspec-check.sh"

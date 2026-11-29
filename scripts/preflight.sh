@@ -6,34 +6,41 @@ cd "$repo_root"
 
 # Modes keep docs-only PRs cheap while sharing exactly the same local commands.
 mode=${1:-all}
-toolchain=$(awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml)
 case "$mode" in
-  all|code|docs|msrv) ;;
+  all|code) toolchain=$(awk -F '"' '/^channel = / { print $2 }' rust-toolchain.toml) ;;
+  docs) ;;
+  msrv)
+    minimum=$(awk -F '"' '/^rust-version = / { print $2 }' Cargo.toml)
+    toolchain="$minimum.0"
+    ;;
   *) echo 'Usage: bash scripts/preflight.sh [all|code|docs|msrv]' >&2; exit 2 ;;
 esac
 
+if [[ "$mode" != docs ]]; then
+  cargo_bin=$(rustup which --toolchain "$toolchain" cargo)
+  export PATH="${cargo_bin%/*}:$PATH"
+fi
+
 if [[ "$mode" == all || "$mode" == code ]]; then
-  rustup run "$toolchain" cargo fmt --all -- --check
+  cargo fmt --all -- --check
   shellcheck scripts/*.sh
   actionlint
   for script in scripts/*.sh; do bash -n "$script"; done
-  gate_source=${OPENSPEC_GATE_SOURCE:-$repo_root/scripts/check-openspec.rs}
-  rustup run "$toolchain" rustfmt --edition 2024 --check "$gate_source"
-  rustup run "$toolchain" cargo clippy --workspace --all-targets --locked -- -D warnings
-  rustup run "$toolchain" cargo test --workspace --locked
+  gate_source=${OPENSPEC_GATE_SOURCE:-$repo_root/scripts/openspec-check.rs}
+  rustfmt --edition 2024 --check "$gate_source"
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo test --workspace --locked
   if [[ ${SKIP_GATE_TESTS:-0} != 1 ]]; then
     staging=$(mktemp -d)
     trap 'rm -rf "$staging"' EXIT
-    gate_source=${OPENSPEC_GATE_SOURCE:-$repo_root/scripts/check-openspec.rs}
-    rustup run "$toolchain" rustc --edition 2024 -D warnings --test "$gate_source" -o "$staging/tests"
+    rustc --edition 2024 -D warnings --test "$gate_source" -o "$staging/tests"
     "$staging/tests"
   fi
 fi
 if [[ "$mode" == all || "$mode" == docs ]]; then
-  bash "$script_dir/check-docs.sh"
-  bash "$script_dir/check-openspec.sh"
+  bash "$script_dir/docs-check.sh"
+  bash "$script_dir/openspec-check.sh"
 fi
 if [[ "$mode" == msrv ]]; then
-  minimum=$(awk -F '"' '/^rust-version = / { print $2 }' Cargo.toml)
-  rustup run "$minimum.0" cargo test --workspace --locked
+  cargo test --workspace --locked
 fi

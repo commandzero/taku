@@ -2,7 +2,7 @@
 type: Guide
 title: Contributing
 description: Local validation, PR conventions, and OpenSpec completion checks.
-generated: { by: openai-codex/gpt-6.1-sol, at: 2026-10-07T04:14:11Z }
+generated: { by: openai-codex/gpt-6.2-sol, at: 2026-11-29T07:50:45Z }
 ---
 
 # Contributing
@@ -23,13 +23,59 @@ Use `docs` mode for documentation-only changes and `code` for Rust and validatio
 
 Keep the installed tools on PATH, including the Go and Bun global binary directories. CI uses the runner's npm to install the same pinned OpenSpec CLI.
 
-CI runs Rust code checks in an unprivileged `pull_request` job with no repository secrets or shared dependency cache. A separate `pull_request_target` job runs documentation and OpenSpec contract checks from gate code copied from the trusted base revision. Pushes to `main` and manual runs execute the complete preflight from trusted repository contents.
+The Validate workflow reports all PR checks on the `pull_request` test merge commit. It runs when a PR opens, synchronizes, reopens, becomes ready for review, or is edited. An edit reruns the contract against the latest title, body, and target; it also reruns code checks so the latest run covers a retargeted merge commit and cannot replace a failing code check with a skipped one. GitHub's fork and Dependabot workflow rules apply to the entire PR workflow. [GitHub Actions PR events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
 PR approval follows Agent + Copilot + Author review: the agent validates the implementation, Copilot reviews the current head with findings addressed, and the author decides whether to approve and merge. This includes workflow, toolchain, preflight and contract-helper changes. No independent human reviewer or non-author GitHub `APPROVED` review is required. Agents still need explicit authorization to merge into `main` or publish a release.
 
-CI validates code and the documentation/OpenSpec contract; it does not turn review roles into a separate approval gate. No write token or repository secret is needed; `pull_request_target` has only contents/read permission and executes only base-snapshot helpers. An optional base `docs-index.sh` is copied when present so older trusted gates do not require newer PR-only helper inputs.
+The PR jobs use contents/read permissions, no repository secrets, no shared dependency cache, and checkout without persisted credentials. The contract runs in a separate job and copies the toolchain file and gate scripts from the event's base SHA into runner temporary storage. It accepts the legacy helper names during rollout and fails if required base inputs are missing. An optional base `docs-index.sh` is copied when present. The merge checkout supplies documentation and OpenSpec data. Review changes to the workflow definition and gate helpers through Agent + Copilot + Author review.
 
-A CI policy correction cannot replace the workflow already executing from its base. Complete Agent + Copilot review and local preflight before the author approves landing that focused trusted-base update. Do not merge a release PR to bootstrap its own trusted workflow. After the update lands, synchronize dependent PRs with the trusted baseline and run checks on their new head/base.
+A PR that updates the gate helpers is still evaluated with its base's helper versions. Complete Agent + Copilot review and run local preflight with the proposed helpers before author approval. Land trusted gate changes separately from dependent release PRs and synchronize those PRs with the updated base. During the migration, an older base can still start its previous `pull_request_target` workflow.
+
+## Local equivalents for hosted validation
+
+Use Sideswipe (macOS), Ironhide (Linux), or Smokescreen (Windows or WSL) with the installed tools. Preflight selects the configured Rust toolchain ahead of any system Cargo, Rust compiler, or Clippy.
+
+| Validate job | Safe local equivalent |
+| --- | --- |
+| `preflight` | `bash scripts/preflight.sh code` for formatting, lint, workflow and script checks, locked workspace tests, and gate tests. |
+| `minimum compiler` | `bash scripts/preflight.sh msrv` for the locked workspace suite on Rust 1.89.0. |
+| `PR contract` | Run the base-snapshot check below using the PR's base SHA and current title and body. |
+| `main preflight` | `bash scripts/preflight.sh all` followed by `bash scripts/preflight.sh msrv`. |
+
+To replay the PR contract, start in a clean checkout of the candidate integrated with its actual PR base. Set `BASE_REF` to the base SHA, and export `PR_TITLE` and `PR_BODY` with the metadata you plan to submit. Use the pinned OKF and OpenSpec versions listed above.
+
+```bash
+(
+  set -euo pipefail
+  export BASE_REF PR_TITLE PR_BODY
+  export REPO_ROOT="$PWD"
+  gates=$(mktemp -d)
+  trap 'rm -rf "$gates"' EXIT
+  git cat-file -e "$BASE_REF:.github/workflows/validate.yml"
+  git cat-file -e "$BASE_REF:scripts/preflight.sh"
+  git show "$BASE_REF:rust-toolchain.toml" > "$gates/rust-toolchain.toml"
+  pr_gate=pr-check.sh
+  docs_gate=docs-check.sh
+  openspec_gate=openspec-check
+  if ! git cat-file -e "$BASE_REF:scripts/$pr_gate" 2>/dev/null; then
+    pr_gate=check-pr.sh
+    docs_gate=check-docs.sh
+    openspec_gate=check-openspec
+  fi
+  for file in "$pr_gate" "$docs_gate" "$openspec_gate.sh" "$openspec_gate.rs"; do
+    git show "$BASE_REF:scripts/$file" > "$gates/$file"
+  done
+  if git cat-file -e "$BASE_REF:scripts/docs-index.sh" 2>/dev/null; then
+    git show "$BASE_REF:scripts/docs-index.sh" > "$gates/docs-index.sh"
+  fi
+  OPENSPEC_TOOLCHAIN=$(awk -F '"' '/^channel = / { print $2 }' "$gates/rust-toolchain.toml")
+  export OPENSPEC_TOOLCHAIN OPENSPEC_GATE_SOURCE="$gates/$openspec_gate.rs"
+  bash "$gates/$docs_gate"
+  bash "$gates/$pr_gate"
+)
+```
+
+Use the [native release smoke procedure](releases.md#local-archive-smoke-test) for package and extracted CLI verification. GitHub controls event dispatch, fork-run approvals, check association, Copilot reviews, and Dependabot PR creation. The Cargo and GitHub Actions Dependabot schedules are weekly.
 
 Both packages inherit one version and compiler policy. Keep application builds locked. Run the minimum compiler separately; optional feature combinations need new checks if package features are introduced. The library remains reusable, but neither package publishes to a registry today.
 
@@ -37,7 +83,7 @@ Use Conventional Commit PR titles with `feat`, `fix`, `docs`, `refactor`, `perf`
 
 ## Configuration-driven validation
 
-Keep API scenarios declarative. The generic [live harness](../../tests/live_api.rs) validates Taku/resource-control workflows through Application definitions, Resource Type Catalogs, direct HTTP observations, and the compiled CLI. Extend YAML fixtures rather than adding application-specific harness code; no legacy suite-format compatibility is required. The [live fixture guide](../../tests/fixtures/live/README.md) defines the current schema and safety contract.
+Keep API scenarios declarative. The generic [live harness](../../tests/live_api.rs) validates Taku/resource-control workflows through Application definitions, Resource Type Catalogs, direct HTTP observations, and the compiled CLI. Extend YAML fixtures rather than adding application-specific harness code; no legacy suite-format compatibility is required. The [live fixture guide](../../tests/fixtures/live/fixture-guide.md) defines the current schema and safety contract.
 
 The Elastic suite requires Elasticsearch/Kibana 9.4 with Agent Builder enabled. Externally supply `LIVE_ES_URL`, `LIVE_ES_AUTHORIZATION`, `LIVE_KB_URL`, and `LIVE_KB_AUTHORIZATION` in the process environment, never in secret files. A live invocation requires `TAKU_LIVE_SUITE`, an already-existing `TAKU_LIVE_ARTIFACTS` directory, and exactly `TAKU_LIVE_ALLOW_MUTATIONS=1`. Every HTTP request and CLI invocation is bounded to 60 seconds. Review fixtures and catalogs before granting access: the guardrails are not a security sandbox. Projects, reports, and remote resources remain after success or failure; there is no automatic cleanup.
 
@@ -62,12 +108,12 @@ CI selects touched active and archived change paths from both sides of the merge
 A change without spec deltas needs `no-spec-deltas.md` in its archive explaining why no contract changes. The checker confirms its presence; the reviewer confirms its reasoning. Validation alone does not constitute that review.
 
 ```sh
-BASE_REF=origin/main OPENSPEC_CHANGES=my-change bash scripts/check-openspec.sh
+BASE_REF=origin/main OPENSPEC_CHANGES=my-change bash scripts/openspec-check.sh
 ```
 
 With `BASE_REF`, the gate checks committed HEAD state against the merge base. Without it, local preflight checks working-tree changes against HEAD, including untracked files. `OPENSPEC_CHANGES` adds IDs in either mode. Set `CHECK_ALL_ARCHIVES=1` to check all archives against current specs, useful for this initial adoption but not a permanent gate once later changes supersede old requirements.
 
-CI reruns on PR edits and synchronization, with no workflow path filters. Require the `preflight`, `minimum compiler`, and `PR contract` results before merge. The normal-PR bootstrap job checks that the base contains the actual contract-gate dependencies, not every new unprivileged validation input introduced by the PR. The author must inspect required results and Agent + Copilot review before approving a merge; repository branch protection is an additional control, not a replacement for validation.
+After the workflow lands and each context has a successful normal PR run, a repository maintainer can edit the existing `main` protection under GitHub Settings → Branches or the applicable ruleset under Settings → Rules → Rulesets. Add the exact contexts `preflight`, `minimum compiler`, and `PR contract` from the Validate workflow with GitHub Actions as the source. Preserve existing rules and required contexts. Confirm the three checks are attached to the current PR merge commit, including after a title/body edit and on a fork PR. This is a separate settings change. The author must inspect these results and Agent + Copilot review before approving a merge.
 
 See [bundle rules](bundle.md) for documentation validation and [release policy](releases.md) for compatibility and distribution.
 

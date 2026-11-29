@@ -162,7 +162,7 @@ Use `taku completion elvish` or `taku completion powershell` for the other suppo
 
 ## Configuration-driven API validation
 
-Use the opt-in [`live_api` validator](tests/live_api.rs) for live functional validation of Taku/resource-control as a replacement for direct API workflows. Application definitions, Resource Type Catalogs, and declarative YAML cases drive the same generic harness; new application scenarios belong in fixtures, not application-specific Rust code. See the [live fixture guide](tests/fixtures/live/README.md) for the exact schema, assertions, safety limits, and retained reports.
+Use the opt-in [`live_api` validator](tests/live_api.rs) for live functional validation of Taku/resource-control as a replacement for direct API workflows. Application definitions, Resource Type Catalogs, and declarative YAML cases drive the same generic harness; new application scenarios belong in fixtures, not application-specific Rust code. See the [live fixture guide](tests/fixtures/live/fixture-guide.md) for the exact schema, assertions, safety limits, and retained reports.
 
 The `tests/fixtures/live/elastic.yaml` suite targets Elasticsearch and Kibana **9.4 with Agent Builder enabled**, covering pipeline create/update, a unique Kibana space, and skill/agent create/update. Supply `LIVE_ES_URL`, `LIVE_ES_AUTHORIZATION`, `LIVE_KB_URL`, and `LIVE_KB_AUTHORIZATION` externally in the process environment; authorization values are complete headers. Never put endpoints or secrets in fixture/credential files for this validator. There are no localhost or `.env` defaults.
 
@@ -333,4 +333,4 @@ Configure `application_source.location` in `.taku/project.yaml`, run `taku app r
 
 Copyright 2026 CommandZero contributors.
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENCE.md).
