@@ -1,12 +1,14 @@
+use super::persistence::{MutationOutcome, replace_observation};
 use super::{Executor, failed_mutation};
 use crate::canonical::{canonical_bytes, canonical_id, pointer_string, write_canonical_resource};
-use crate::observe::{Observation, hash, load_observation, save_observation};
+use crate::observe::{Observation, hash, load_observation};
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
+use crate::scheduler::storage::sync_resource;
 use crate::transport::{
     INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute, outbound, remove_pointer,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 struct ResourceResponse<'a> {
@@ -15,58 +17,42 @@ struct ResourceResponse<'a> {
 }
 
 impl Executor<'_> {
-    pub(super) fn write_one(&self, task: &PreparedResource) -> Result<PushResult> {
+    pub(super) fn write_one(&self, task: &PreparedResource) -> PushResult {
         let key = task.key();
-        if self.completed(&key) {
-            return Ok(task.report(self.environment, "resumed_success"));
+        if self.journal.completed(&key) {
+            return task.report(self.environment, "resumed_success");
         }
-        let remote = request(self, task);
-        let outcome = match remote {
-            Err(_) => "transformation_conflict",
-            Ok(RemoteResult::Success(values)) => self.persist_write(task, &key, values)?,
-            Ok(failure) => failed_mutation(failure, task.operation_kind),
-        };
-        Ok(task.report(self.environment, outcome))
+        let outcome = self.journaled_mutation(&[key], || match request(self, task) {
+            Err(error) => MutationOutcome::from_request_error(&error, "transformation_conflict"),
+            Ok(RemoteResult::Success(values)) => self
+                .persist_write(task, values)
+                .map_or(MutationOutcome::PersistenceFailed, |()| {
+                    MutationOutcome::Confirmed("success")
+                }),
+            Ok(failure) => {
+                MutationOutcome::Unconfirmed(failed_mutation(failure, task.operation_kind))
+            }
+        });
+        task.report(self.environment, outcome)
     }
 
-    fn persist_write(
-        &self,
-        task: &PreparedResource,
-        key: &str,
-        mut values: Vec<Value>,
-    ) -> Result<&'static str> {
-        let response_guard = values
-            .first()
-            .and_then(|value| pointer_string(value, INTERNAL_GUARD_POINTER));
-        for value in &mut values {
-            remove_pointer(value, INTERNAL_GUARD_POINTER)?;
-        }
-        let response = single_response(task, &values).map(|value| ResourceResponse {
-            value,
-            guard: response_guard,
-        });
+    fn persist_write(&self, task: &PreparedResource, mut values: Vec<Value>) -> Result<()> {
+        let response = single_response(task, &mut values)?;
         let _guard = self.persistence.lock().unwrap();
         if task.item.pending {
-            let Some(response) = response else {
-                return Ok("creation_conflict");
-            };
-            let Some(id) = canonical_id(response.value, &task.resource_type) else {
-                return Ok("creation_conflict");
-            };
-            self.persist_create(task, id, response)?;
+            self.persist_create(task, response.context("Create did not return a Resource")?)
         } else {
-            update_observation(task, response)?;
+            update_observation(task, response)
         }
-        self.record_success(key)?;
-        Ok("success")
     }
 
     fn persist_create(
         &self,
         task: &PreparedResource,
-        id: String,
         response: ResourceResponse<'_>,
     ) -> Result<()> {
+        let id = canonical_id(response.value, &task.resource_type)
+            .context("Create response has no Resource ID")?;
         let mut observation = load_observation(&task.observation_path)?;
         let pending = observation
             .resources
@@ -81,12 +67,10 @@ impl Executor<'_> {
             ..pending
         };
         observation.resources.insert(id, created);
-        write_canonical_resource(
-            &self.root.join(&task.item.path),
-            response.value,
-            &task.resource_type,
-        )?;
-        save_observation(&task.observation_path, &observation)
+        let path = self.root.join(&task.item.path);
+        write_canonical_resource(&path, response.value, &task.resource_type)?;
+        sync_resource(&path)?;
+        replace_observation(&task.observation_path, &observation)
     }
 }
 
@@ -118,11 +102,19 @@ fn request(executor: &Executor<'_>, task: &PreparedResource) -> Result<RemoteRes
     )
 }
 
-fn single_response<'a>(task: &PreparedResource, values: &'a [Value]) -> Option<&'a Value> {
-    match values {
-        [value] if task.operation.consumes_response_body() => Some(value),
-        _ => None,
+fn single_response<'a>(
+    task: &PreparedResource,
+    values: &'a mut [Value],
+) -> Result<Option<ResourceResponse<'a>>> {
+    if !task.operation.consumes_response_body() {
+        return Ok(None);
     }
+    let [value] = values else {
+        bail!("mutation response must contain exactly one Resource");
+    };
+    let guard = pointer_string(value, INTERNAL_GUARD_POINTER);
+    remove_pointer(value, INTERNAL_GUARD_POINTER)?;
+    Ok(Some(ResourceResponse { value, guard }))
 }
 
 fn update_observation(
@@ -142,5 +134,5 @@ fn update_observation(
             observation.resources.remove(&task.item.id);
         }
     }
-    save_observation(&task.observation_path, &observation)
+    replace_observation(&task.observation_path, &observation)
 }

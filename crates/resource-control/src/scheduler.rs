@@ -2,6 +2,7 @@ mod execute;
 mod git_state;
 mod journal;
 mod prepare;
+mod storage;
 
 pub use git_state::push_confirmation_required;
 use git_state::{GitPolicyCheck, enforce_git, git_revision};
@@ -150,11 +151,14 @@ pub fn push(
         cli_provider,
         missing,
     };
+    let journal = (!dry_run)
+        .then(|| journal::JournalFile::open(&root, &environment, new_plan))
+        .transpose()?;
     let mut plan = prepare::prepare(&scope, inventory, markers, &revision)?;
-    if dry_run {
-        plan.add_dry_run_reports();
+    if let Some(journal) = journal {
+        execute::run(&scope, &mut plan, journal)?;
     } else {
-        execute::run(&scope, &mut plan, new_plan)?;
+        plan.add_dry_run_reports();
     }
     sort_reports(&mut plan.reports);
     stamp_reports(&mut plan.reports, &revision);

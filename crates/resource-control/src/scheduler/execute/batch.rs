@@ -1,5 +1,6 @@
+use super::persistence::{MutationOutcome, replace_observation};
 use super::{Executor, failed_mutation};
-use crate::observe::{load_observation, save_observation};
+use crate::observe::load_observation;
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
 use crate::transport::{OperationInput, RemoteResult, execute, outbound};
@@ -7,44 +8,42 @@ use anyhow::Result;
 use std::collections::{BTreeMap, btree_map::Entry};
 
 impl Executor<'_> {
-    pub(super) fn write_batch(&self, tasks: Vec<PreparedResource>) -> Result<Vec<PushResult>> {
+    pub(super) fn write_batch(&self, tasks: Vec<PreparedResource>) -> Vec<PushResult> {
         let mut reports = Vec::new();
         let mut pending = Vec::new();
         for task in tasks {
-            if self.completed(&task.key()) {
+            if self.journal.completed(&task.key()) {
                 reports.push(task.report(self.environment, "resumed_success"));
             } else {
                 pending.push(task);
             }
         }
         if pending.is_empty() {
-            return Ok(reports);
+            return reports;
         }
-        let remote = batch_request(self, &pending);
-        let outcome = self.batch_outcome(remote, &pending)?;
+        let keys: Vec<_> = pending.iter().map(PreparedResource::key).collect();
+        let outcome = self.journaled_mutation(&keys, || self.batch_outcome(&pending));
         reports.extend(
             pending
                 .iter()
                 .map(|task| task.report(self.environment, outcome)),
         );
-        Ok(reports)
+        reports
     }
 
-    fn batch_outcome(
-        &self,
-        remote: Result<RemoteResult>,
-        pending: &[PreparedResource],
-    ) -> Result<&'static str> {
-        match remote {
-            Err(_) => Ok("transformation_conflict"),
+    fn batch_outcome(&self, pending: &[PreparedResource]) -> MutationOutcome {
+        match batch_request(self, pending) {
+            Err(error) => MutationOutcome::from_request_error(&error, "transformation_conflict"),
             Ok(RemoteResult::Success(_)) if pending.iter().any(|task| task.item.pending) => {
-                Ok("creation_conflict")
+                MutationOutcome::PersistenceFailed
             }
-            Ok(RemoteResult::Success(_)) => {
-                self.persist_batch(pending)?;
-                Ok("success")
+            Ok(RemoteResult::Success(_)) => match self.persist_batch(pending) {
+                Ok(()) => MutationOutcome::Confirmed("success"),
+                Err(_) => MutationOutcome::PersistenceFailed,
+            },
+            Ok(failure) => {
+                MutationOutcome::Unconfirmed(failed_mutation(failure, pending[0].operation_kind))
             }
-            Ok(failure) => Ok(failed_mutation(failure, pending[0].operation_kind)),
         }
     }
 
@@ -59,10 +58,7 @@ impl Executor<'_> {
             observation.resources.remove(&task.item.id);
         }
         for (path, observation) in observations {
-            save_observation(path, &observation)?;
-        }
-        for task in pending {
-            self.record_success(&task.key())?;
+            replace_observation(path, &observation)?;
         }
         Ok(())
     }

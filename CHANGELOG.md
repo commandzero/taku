@@ -14,6 +14,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 - Block dependent writes and deletions throughout the Push dependency chain when a prerequisite fails, while continuing independent work.
 - Return an I/O error instead of panicking when a data-report output pipe closes.
 - Make Status and Diff available immediately after a pending Create returns the new Resource, without another Fetch.
+- Report when a remote Push operation succeeds but local persistence fails. Require an explicit new plan before Push can proceed after an operation lacks a recorded local completion.
 - Correct the domain glossary to describe parallel scheduling as the default.
 - Align CI with Agent + Copilot + Author approval instead of requiring an independent human GitHub review, while retaining trusted-base contract checks and read-only credentials.
 - Generate and validate numbered documentation indexes consistently with the adopted repository format while keeping trusted-base checks read-only.

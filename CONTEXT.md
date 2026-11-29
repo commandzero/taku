@@ -325,7 +325,7 @@ The independent handling of uncommitted changes and untracked files selected by 
 _Avoid_: clean-worktree requirement, Git mutation
 
 **Push Journal**:
-An ignored, durable record of an exact Push plan and its confirmed per-Resource outcomes. A matching retry resumes unfinished work without repeating successes; changed inputs invalidate the journal for resumption.
+An ignored, durable record of an exact Push plan, in-flight mutations, and confirmed per-Resource outcomes. A matching retry skips confirmed successes. An in-flight mutation left by an earlier Push requires reconciliation and an explicit new plan.
 _Avoid_: desired state, rollback log
 
 **Remove**:

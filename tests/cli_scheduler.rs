@@ -1,5 +1,6 @@
 use assert_cmd::Command;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::process::Command as StdCommand;
 use std::sync::{
     Arc, Mutex,
@@ -9,6 +10,9 @@ use std::thread;
 use std::time::Duration;
 use tempfile::TempDir;
 use tiny_http::{Header, Method, Response, Server};
+
+#[path = "cli_scheduler/persistence.rs"]
+mod persistence;
 
 const DEPENDENT_TYPES: &str = r#"  dependent:
     - id: { pointer: /id, scope: universal }
@@ -36,6 +40,8 @@ struct Metrics {
     counts: Mutex<std::collections::BTreeMap<String, usize>>,
     fail_once: Mutex<Option<String>>,
     malformed_once: Mutex<Option<String>>,
+    successful_put_body_once: Mutex<Option<String>>,
+    obstruct_persistence_once: Mutex<Option<PathBuf>>,
     reads_absent: AtomicBool,
 }
 struct Fake {
@@ -62,6 +68,8 @@ impl Fake {
             counts: Mutex::new(Default::default()),
             fail_once: Mutex::new(fail_once.map(str::to_owned)),
             malformed_once: Mutex::new(malformed_once.map(str::to_owned)),
+            successful_put_body_once: Mutex::new(None),
+            obstruct_persistence_once: Mutex::new(None),
             reads_absent: AtomicBool::new(false),
         });
         let stop = Arc::new(AtomicBool::new(false));
@@ -105,48 +113,81 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
             .unwrap();
         return;
     }
-    if request.method() == &Method::Put {
-        let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
-        metrics.max_active.fetch_max(active, Ordering::SeqCst);
-        let is_heavy = path.starts_with("/heavy/");
-        if is_heavy {
-            let heavy = metrics.heavy.fetch_add(1, Ordering::SeqCst) + 1;
-            metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
+    match request.method() {
+        Method::Put => {
+            obstruct_persistence(&metrics);
+            handle_put(request, &metrics, path, body);
         }
-        thread::sleep(Duration::from_millis(150));
-        let fail = metrics
-            .fail_once
+        Method::Delete => {
+            obstruct_persistence(&metrics);
+            let fail = take_fault(&metrics.fail_once, &path);
+            request
+                .respond(Response::empty(if fail { 400 } else { 204 }))
+                .unwrap();
+        }
+        Method::Post => handle_post(request, &metrics, &path, body),
+        _ => handle_read(request, &metrics, &path),
+    }
+}
+
+fn obstruct_persistence(metrics: &Metrics) {
+    if let Some(path) = metrics.obstruct_persistence_once.lock().unwrap().take() {
+        std::fs::create_dir(path).unwrap();
+    }
+}
+
+fn take_fault(fault: &Mutex<Option<String>>, path: &str) -> bool {
+    fault
+        .lock()
+        .unwrap()
+        .take_if(|selected| selected == path)
+        .is_some()
+}
+
+fn handle_post(request: tiny_http::Request, metrics: &Metrics, path: &str, body: String) {
+    obstruct_persistence(metrics);
+    let response = match path {
+        "/identified-light" => r#"{"id":"assigned","name":"l1"}"#.into(),
+        path if take_fault(&metrics.malformed_once, path) => "{".into(),
+        _ => body,
+    };
+    request.respond(Response::from_string(response)).unwrap();
+}
+
+fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body: String) {
+    let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
+    metrics.max_active.fetch_max(active, Ordering::SeqCst);
+    let is_heavy = path.starts_with("/heavy/");
+    if is_heavy {
+        let heavy = metrics.heavy.fetch_add(1, Ordering::SeqCst) + 1;
+        metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
+    }
+    thread::sleep(Duration::from_millis(150));
+    let fail = take_fault(&metrics.fail_once, &path);
+    let malformed = take_fault(&metrics.malformed_once, &path);
+    if is_heavy {
+        metrics.heavy.fetch_sub(1, Ordering::SeqCst);
+    }
+    metrics.active.fetch_sub(1, Ordering::SeqCst);
+    let response = if fail {
+        Response::from_string("temporary").with_status_code(503)
+    } else if malformed {
+        Response::from_string("{")
+            .with_header(Header::from_bytes("content-type", "application/json").unwrap())
+    } else {
+        let body = metrics
+            .successful_put_body_once
             .lock()
             .unwrap()
-            .as_ref()
-            .is_some_and(|selected| selected == &path);
-        if fail {
-            *metrics.fail_once.lock().unwrap() = None;
-        }
-        let malformed = metrics
-            .malformed_once
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|selected| selected == &path);
-        if malformed {
-            *metrics.malformed_once.lock().unwrap() = None;
-        }
-        if is_heavy {
-            metrics.heavy.fetch_sub(1, Ordering::SeqCst);
-        }
-        metrics.active.fetch_sub(1, Ordering::SeqCst);
-        let response = if fail {
-            Response::from_string("temporary").with_status_code(503)
-        } else if malformed {
-            Response::from_string("{")
-                .with_header(Header::from_bytes("content-type", "application/json").unwrap())
-        } else {
-            Response::from_string(body)
-                .with_header(Header::from_bytes("content-type", "application/json").unwrap())
-        };
-        request.respond(response).unwrap();
-    } else if metrics.reads_absent.load(Ordering::SeqCst) {
+            .take()
+            .unwrap_or(body);
+        Response::from_string(body)
+            .with_header(Header::from_bytes("content-type", "application/json").unwrap())
+    };
+    request.respond(response).unwrap();
+}
+fn handle_read(request: tiny_http::Request, metrics: &Metrics, path: &str) {
+    if metrics.reads_absent.load(Ordering::SeqCst) {
         request
             .respond(Response::from_string("not found").with_status_code(404))
             .unwrap();
@@ -406,37 +447,6 @@ fn push_journals_reject_unknown_schema_versions() {
 
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("schema version"));
-}
-
-#[test]
-fn response_transformation_conflicts_do_not_abort_independent_resources() {
-    let fake = Fake::start_malformed("/light/l2");
-    let project = setup(&fake, false, false);
-
-    let output = output(
-        &project,
-        &["push", "--untracked", "allow", "--uncommitted", "allow"],
-    );
-
-    assert_eq!(output.status.code(), Some(4));
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "l1" && item["outcome"] == "success")
-    );
-    assert!(
-        report["result"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["id"] == "l2" && item["outcome"] == "transformation_conflict")
-    );
-    let counts = fake.metrics.counts.lock().unwrap();
-    assert_eq!(counts["PUT /light/l1"], 1);
-    assert_eq!(counts["PUT /light/l2"], 1);
 }
 
 #[test]

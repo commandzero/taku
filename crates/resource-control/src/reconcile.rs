@@ -68,6 +68,19 @@ pub struct PushResult {
     pub safety: String,
 }
 
+impl PushResult {
+    pub(crate) const JOURNAL_PERSISTENCE_FAILED: &str = "journal_persistence_failed";
+    pub(crate) const REMOTE_SUCCESS_LOCAL_PERSISTENCE_FAILED: &str =
+        "remote_success_local_persistence_failed";
+
+    pub fn has_persistence_failure(&self) -> bool {
+        matches!(
+            self.outcome.as_str(),
+            Self::JOURNAL_PERSISTENCE_FAILED | Self::REMOTE_SUCCESS_LOCAL_PERSISTENCE_FAILED
+        )
+    }
+}
+
 pub fn compare(root: &Path, selection: &Selection) -> Result<Vec<Comparison>> {
     let mut view = ObservedInventory::new(root, selection)?;
     let mut result = Vec::new();
