@@ -2,7 +2,7 @@ use super::{INTERNAL_CURSOR_POINTER, INTERNAL_GUARD_POINTER, OperationInput, Rem
 use super::{inbound, insert_pointer};
 use crate::canonical::{TAKU_ID_POINTER, canonical_id, pointer_string, sort_value};
 use crate::{Cardinality, Operation, Outcome, Pagination, PayloadFormat, ResourceType};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::StatusCode;
 use reqwest::blocking::Response;
 use serde_json::Value;
@@ -53,8 +53,7 @@ fn map_success(
     if bytes.is_empty() {
         return Ok(RemoteResult::Success(Vec::new()));
     }
-    let values = parse_values(&bytes, operation.unbundle)
-        .map_err(|_| anyhow::anyhow!("successful remote response could not be parsed safely"))?;
+    let values = parse_values(&bytes, operation.unbundle)?;
     let next_cursor = match &operation.pagination {
         Some(Pagination::Cursor { next_pointer, .. }) => values
             .first()
@@ -158,18 +157,61 @@ fn conventional_outcome(status: StatusCode) -> Outcome {
 }
 
 fn parse_values(bytes: &[u8], format: Option<PayloadFormat>) -> Result<Vec<Value>> {
-    let text = std::str::from_utf8(bytes).context("remote response is not UTF-8")?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| anyhow!("successful remote response is not UTF-8"))?;
     if format == Some(PayloadFormat::Ndjson) {
         let mut values = Vec::new();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            values.push(json5::from_str(line).context("malformed NDJSON line")?);
+        for (index, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+        {
+            let value =
+                json5::from_str(line).map_err(|error| safe_parse_error(&error, Some(index + 1)))?;
+            values.push(value);
         }
         Ok(values)
     } else {
         Ok(vec![
-            json5::from_str(text).context("malformed JSON response")?,
+            json5::from_str(text).map_err(|error| safe_parse_error(&error, None))?,
         ])
     }
+}
+
+fn safe_parse_error(error: &json5::Error, ndjson_line: Option<usize>) -> anyhow::Error {
+    // Report only known error categories and positions. The unparsed body may contain secrets.
+    let message = if is_number_out_of_range(error) {
+        "JSON number out of range"
+    } else {
+        "successful remote response could not be parsed safely"
+    };
+    match (ndjson_line, error.position()) {
+        (Some(line), _) => anyhow!("{message} on NDJSON line {line}"),
+        (None, Some(position)) => anyhow!("{message} in JSON response at {position}"),
+        (None, None) => anyhow!("{message} in JSON response"),
+    }
+}
+
+fn is_number_out_of_range(error: &json5::Error) -> bool {
+    if let Some(code) = error.code() {
+        return code == json5::ErrorCode::OverflowParsingNumber;
+    }
+    // json5 1.3.3 wraps serde_json and Rust integer overflow errors as custom messages.
+    let position = error.position();
+    [
+        "JSON number out of range",
+        "number too large to fit in target type",
+        "number too small to fit in target type",
+        "out of range integral type conversion attempted",
+    ]
+    .into_iter()
+    .any(|message| {
+        let expected = match position {
+            Some(position) => json5::Error::custom_at(position, message),
+            None => json5::Error::custom(message),
+        };
+        *error == expected
+    })
 }
 
 pub(super) struct DecodedResponse {
@@ -289,5 +331,69 @@ pub(super) fn reconcile_identity(
         Ok(Some(identity.to_owned()))
     } else {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PayloadFormat, parse_values, safe_parse_error};
+    use serde_json::json;
+
+    #[test]
+    fn resource_responses_preserve_integer_boundaries() {
+        let body = br#"{"min":-9223372036854775808,"max":18446744073709551615}"#;
+        let expected = vec![json!({"min": i64::MIN, "max": u64::MAX})];
+        for format in [None, Some(PayloadFormat::Ndjson)] {
+            assert_eq!(parse_values(body, format).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn resource_response_errors_identify_integer_overflow_and_location() {
+        for integer in [
+            "-9223372036854775809",
+            "18446744073709551616",
+            "-170141183460469231731687303715884105729",
+            "340282366920938463463374607431768211456",
+            "-0x80000000000000000000000000000001",
+            "0x100000000000000000000000000000000",
+        ] {
+            let resource = format!(r#"{{"marker":"private-response-value","value":{integer}}}"#);
+            let json = format!("\n{resource}");
+            let ndjson = format!("{{}}\n\n{resource}");
+            for (body, format, expected) in [
+                (
+                    &json,
+                    None,
+                    "JSON number out of range in JSON response at line 2",
+                ),
+                (
+                    &ndjson,
+                    Some(PayloadFormat::Ndjson),
+                    "JSON number out of range on NDJSON line 3",
+                ),
+            ] {
+                let error = parse_values(body.as_bytes(), format).unwrap_err();
+                let diagnostic = format!("{error:#}");
+                assert!(diagnostic.contains(expected), "{integer}: {diagnostic}");
+                assert!(
+                    !diagnostic.contains("private-response-value"),
+                    "{diagnostic}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resource_response_errors_exclude_unknown_parser_messages() {
+        let error = json5::Error::custom_at(
+            json5::Position { line: 1, column: 2 },
+            "private-response-value",
+        );
+
+        assert_eq!(
+            format!("{:#}", safe_parse_error(&error, None)),
+            "successful remote response could not be parsed safely in JSON response at line 2 column 3",
+        );
     }
 }

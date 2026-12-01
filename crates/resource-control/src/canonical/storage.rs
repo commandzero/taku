@@ -8,7 +8,8 @@ pub fn parse_resource(path: &Path) -> Result<Value> {
         .with_context(|| format!("failed to read Resource {}", path.display()))?;
     match path.extension().and_then(|e| e.to_str()) {
         Some("yaml" | "yml") => serde_yaml::from_str(&text).context("invalid YAML Resource"),
-        _ => json5::from_str(&normalize_triple_quotes(&text)).context("invalid JSON Resource"),
+        _ => json5::from_str(&normalize_triple_quotes(&text))
+            .with_context(|| format!("invalid JSON Resource {}", path.display())),
     }
 }
 
@@ -152,6 +153,56 @@ mod tests {
         normalize_triple_quotes, parse_resource, render_json5, write_resource_with_embedded_yaml,
     };
     use serde_json::{Value, json};
+
+    #[test]
+    fn json_resource_files_preserve_integer_boundaries() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = json!({"min": i64::MIN, "max": u64::MAX});
+        for (name, input) in [
+            (
+                "bounds.json",
+                r#"{"min":-9223372036854775808,"max":18446744073709551615}"#,
+            ),
+            (
+                "bounds.json5",
+                "{min: -0x8000000000000000, max: 0xffffffffffffffff,}",
+            ),
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, input).unwrap();
+            assert_eq!(parse_resource(&path).unwrap(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn json_resource_file_errors_identify_out_of_range_integers() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, integers) in [
+            (
+                "overflow.json",
+                ["-9223372036854775809", "18446744073709551616"],
+            ),
+            (
+                "overflow.json5",
+                ["-0x8000000000000001", "0x10000000000000000"],
+            ),
+        ] {
+            let path = directory.path().join(name);
+            for integer in integers {
+                std::fs::write(&path, format!(r#"{{"value":{integer}}}"#)).unwrap();
+                let error = parse_resource(&path).unwrap_err();
+                let diagnostic = format!("{error:#}");
+                assert!(
+                    diagnostic.contains(&path.display().to_string()),
+                    "{diagnostic}"
+                );
+                assert!(
+                    diagnostic.contains("JSON number out of range"),
+                    "{diagnostic}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn embedded_yaml_is_readable_json5_and_round_trips_without_losing_comments() {
