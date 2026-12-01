@@ -6,6 +6,8 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Identify the Resource file or NDJSON response line when an integer falls outside Taku's supported JSON range.
+
 - Return a validation error when Promotion explicitly names an unknown Target in a Multi-layout Project or between Single-layout Projects.
 - Preserve array elements and sibling fields when inserting values through JSON Pointers in Transformations.
 - Remove catalog and Target Sensitive Fields revealed by inbound Resource transformations before output or persistence.

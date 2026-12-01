@@ -13,7 +13,7 @@ The JSON decoding paths deserialize into `serde_json::Value`. json5 1.3.3 report
 
 Pin the existing parser in the library manifest. Its current behavior enforces the agreed range on all call sites without a second parser or token scan. Keep the package lock in use for CI and normal application builds.
 
-Use the existing parser error details. Add the file path to local JSON Resource parse errors and the physical response line to NDJSON parse errors. JSON responses already carry a response-specific message and the parser's location.
+Keep the parser cause and add the file path for local JSON Resource errors. For remote responses, report the parser position for JSON or physical line for NDJSON. Recognize known numeric overflow errors and report a fixed range message. Other remote parse errors use a generic message. Remote diagnostics omit parser-provided text and the response body.
 
 ## Trade-offs
 
