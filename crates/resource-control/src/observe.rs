@@ -1,6 +1,7 @@
 mod discovery;
 mod fetch;
 mod query;
+pub(crate) mod reads;
 
 pub(crate) use discovery::{RemoteDiscovery, discover_remote};
 pub use fetch::fetch;

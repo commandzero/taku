@@ -134,3 +134,6 @@ fn discovery_and_list_reuse_one_http_connection() {
 
 #[path = "cli_reads/filenames.rs"]
 mod filenames;
+
+#[path = "cli_reads/concurrency.rs"]
+mod concurrency;

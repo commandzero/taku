@@ -2,7 +2,7 @@ mod paths;
 
 use super::LifecycleResult;
 use crate::canonical::Selection;
-use crate::observe::{RemoteDiscovery, RemoteEntry, discover_remote, remote_query};
+use crate::observe::{RemoteDiscovery, RemoteEntry, discover_remote, reads, remote_query};
 use crate::transport::{OperationInput, RemoteResult, execute_retry_safe};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
@@ -18,20 +18,24 @@ pub fn add_remote(
     }
     let discovery = discover_remote(root, selection, provider)?;
     discovery.persist_baselines()?;
-    let mut items = remote_query(&discovery, selection, true)?;
+    let items = remote_query(&discovery, selection, true)?;
     for id in &selection.ids {
         if !items.iter().any(|r| &r.id == id) {
             bail!("selected remote Resource {id} was not found or is already managed");
         }
     }
-    for item in &mut items {
-        hydrate(&discovery, item)?;
-    }
+    let items = reads::collect(discovery.project.max_requests, items, |item, gate| {
+        hydrate(&discovery, item, gate)
+    })?;
     paths::store_resources(&discovery, &items, selection)?;
     Ok(items.into_iter().map(added).collect())
 }
 
-fn hydrate(discovery: &RemoteDiscovery, item: &mut RemoteEntry) -> Result<()> {
+fn hydrate(
+    discovery: &RemoteDiscovery,
+    mut item: RemoteEntry,
+    gate: &reads::ReadGate,
+) -> Result<RemoteEntry> {
     let root = &discovery.root;
     let project = &discovery.project;
     let target = &project.environments[&item.environment].targets[&item.target];
@@ -47,6 +51,7 @@ fn hydrate(discovery: &RemoteDiscovery, item: &mut RemoteEntry) -> Result<()> {
     )?
     .track;
     if let Some(read) = &rt.operations.read {
+        let _permit = gate.enter(read);
         let response = execute_retry_safe(
             target,
             &session.app,
@@ -63,7 +68,7 @@ fn hydrate(discovery: &RemoteDiscovery, item: &mut RemoteEntry) -> Result<()> {
         )?;
         item.value = hydrated_resource(response, &item.id)?;
     }
-    Ok(())
+    Ok(item)
 }
 
 fn added(item: RemoteEntry) -> LifecycleResult {

@@ -6,6 +6,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Bound parallel Add and Fetch reads by `max_requests`, honor serial Operations and preserve deterministic output.
 - Disambiguate colliding Resource filenames during Add while preserving existing files and unique Display Name checks.
 - Reuse Target discovery and resolved credentials across resources in Add and Fetch.
 - Round-trip embedded workflow YAML ending in quotes, including files produced by earlier versions.

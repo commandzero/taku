@@ -1,7 +1,7 @@
 use super::discovery::{RemoteDiscovery, discover_remote};
 use super::{
     FetchResult, Observation, ObservationFile, binding, cache_path, hash,
-    is_transformation_conflict, load_observation, save_observation,
+    is_transformation_conflict, load_observation, reads, save_observation,
 };
 use crate::canonical::{
     InventoryEntry, Selection, canonical_bytes, list_inventory_with_resolved, pointer_string,
@@ -44,13 +44,23 @@ pub fn fetch(
     let inventory =
         list_inventory_with_resolved(&discovery.root, selection, Some(&discovery.resolved))?;
     discovery.persist_baselines()?;
+    let markers = deletion_markers(&discovery.root, selection)?;
+    let inputs = inventory
+        .iter()
+        .map(Input::Resource)
+        .chain(
+            markers
+                .iter()
+                .map(|(path, marker)| Input::Marker(path, marker)),
+        )
+        .collect();
+    let results = reads::collect(discovery.project.max_requests, inputs, |input, gate| {
+        Fetched::read(&discovery, input, gate)
+    })?;
     let mut cache = FetchCache::default();
-    let mut reports = Vec::new();
-    for item in &inventory {
-        reports.push(cache.observe(&discovery, Input::Resource(item))?);
-    }
-    for (path, marker) in deletion_markers(&discovery.root, selection)? {
-        reports.push(cache.observe(&discovery, Input::Marker(&path, &marker))?);
+    let mut reports = Vec::with_capacity(results.len());
+    for result in results {
+        reports.push(cache.observe(&discovery, result)?);
     }
     cache.save()?;
     reports.sort_by(|a, b| {
@@ -149,10 +159,15 @@ struct ObservationGroup {
     binding_changed: bool,
 }
 
-impl FetchCache {
-    fn observe(&mut self, discovery: &RemoteDiscovery, input: Input<'_>) -> Result<FetchResult> {
+struct Fetched<'a> {
+    input: Input<'a>,
+    hints: crate::hints::HintResolution,
+    remote: Result<RemoteResult>,
+}
+
+impl<'a> Fetched<'a> {
+    fn read(discovery: &RemoteDiscovery, input: Input<'a>, gate: &reads::ReadGate) -> Result<Self> {
         let identity = input.identity();
-        let app = &discovery.sessions[identity.target].app;
         let hints = crate::hints::resolve(
             &discovery.root,
             &discovery.project,
@@ -161,9 +176,28 @@ impl FetchCache {
             identity.namespace,
             identity.resource_type,
         )?;
-        let hint_binding = hash(&hints.binding_material(&discovery.root)?);
         let read = RemoteRead::for_input(discovery, &input)?;
-        let remote = match read.execute(&input, hints.track) {
+        let _permit = gate.enter(read.operation);
+        let remote = read.execute(&input, hints.track);
+        Ok(Self {
+            input,
+            hints,
+            remote,
+        })
+    }
+}
+
+impl FetchCache {
+    fn observe(&mut self, discovery: &RemoteDiscovery, result: Fetched<'_>) -> Result<FetchResult> {
+        let Fetched {
+            input,
+            hints,
+            remote,
+        } = result;
+        let identity = input.identity();
+        let app = &discovery.sessions[identity.target].app;
+        let hint_binding = hash(&hints.binding_material(&discovery.root)?);
+        let remote = match remote {
             Ok(remote) => remote,
             Err(error) if is_transformation_conflict(&error) => {
                 return Ok(identity.report(&discovery.environment, "transformation_conflict"));
