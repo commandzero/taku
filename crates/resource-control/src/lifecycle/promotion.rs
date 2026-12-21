@@ -1,15 +1,15 @@
 use crate::application::load_installed;
 use crate::canonical::{
-    InventoryEntry, Selection, list_inventory, resource_directory_in_namespace, resource_path,
-    write_canonical_resource,
+    InventoryEntry, Selection, list_inventory, reject_symlink_components,
+    resource_directory_in_namespace, resource_path, write_canonical_resource,
 };
-use crate::project::current_environment;
+use crate::project::{current_environment, lock_project};
 use crate::resolution::{ResolvedApplication, baseline_path, for_local_use, load_baseline};
 use crate::{IdScope, Project, RepositoryLayout, TargetConfig, git_root, load_project};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PromotionResult {
@@ -31,6 +31,7 @@ pub(super) fn promote(
     (from_target, to_target): (Option<&str>, Option<&str>),
 ) -> Result<Vec<PromotionResult>> {
     let root = git_root(root)?;
+    let _lock = lock_project(&root)?;
     let project = load_project(&root)?;
     if project.layout != RepositoryLayout::Multi {
         bail!("Single-layout Promotion requires explicit source and destination Projects");
@@ -111,6 +112,7 @@ pub fn promote_projects(
 ) -> Result<Vec<PromotionResult>> {
     let source_root = git_root(source_root)?;
     let destination_root = git_root(destination_root)?;
+    let _lock = lock_project(&destination_root)?;
     let source_project = load_project(&source_root)?;
     let destination_project = load_project(&destination_root)?;
     if (source_project.layout, destination_project.layout)
@@ -146,10 +148,10 @@ pub fn promote_projects(
         targets: vec![from_target.into()],
         ..Default::default()
     };
-    list_inventory(&source_root, &selection)?
-        .into_iter()
-        .map(|item| route.copy(item, &destination_resolved))
-        .collect()
+    route.copy(
+        list_inventory(&source_root, &selection)?,
+        &destination_resolved,
+    )
 }
 
 fn cross_project_types(
@@ -181,10 +183,35 @@ fn cross_project_types(
         destination_target,
         destination_baseline.as_ref(),
     )?;
-    if resolved_identity(&source_resolved) != resolved_identity(&destination_resolved) {
+    if resolved_identity(&source_resolved) != resolved_identity(&destination_resolved)
+        || !matching_identities(
+            &source_resolved,
+            &destination_resolved,
+            source_resolved.resource_types.keys(),
+        )
+    {
         bail!("Promotion installed Applications are not exactly compatible");
     }
     Ok(destination_resolved)
+}
+
+fn matching_identities<'a>(
+    source: &ResolvedApplication,
+    destination: &ResolvedApplication,
+    mut types: impl Iterator<Item = &'a String>,
+) -> bool {
+    types.all(|name| {
+        source
+            .resource_types
+            .get(name)
+            .zip(destination.resource_types.get(name))
+            .is_some_and(|(source, target)| {
+                source.namespaced == target.namespaced
+                    && source.id.scope == target.id.scope
+                    && source.id.pointer == target.id.pointer
+                    && source.id.pointers == target.id.pointers
+            })
+    })
 }
 
 fn resolved_identity(application: &ResolvedApplication) -> (&str, &str, &BTreeMap<String, String>) {
@@ -234,46 +261,68 @@ impl PromotionRoute<'_> {
         ))
         .ok();
         let resolved = for_local_use(&application, destination, baseline.as_ref())?;
+        let source_baseline = load_baseline(&baseline_path(
+            self.to.root,
+            self.from_environment,
+            self.from_target,
+        ))
+        .ok();
+        let source_resolved = for_local_use(&application, source, source_baseline.as_ref())?;
         let selection = Selection {
             environment: Some(self.from_environment.into()),
             targets: vec![self.from_target.into()],
             ..Default::default()
         };
-        for item in list_inventory(self.to.root, &selection)? {
-            out.push(self.copy(item, &resolved)?);
+        let items = list_inventory(self.to.root, &selection)?;
+        let types = items.iter().map(|item| &item.resource_type);
+        if !matching_identities(&source_resolved, &resolved, types) {
+            bail!("Promotion Targets use incompatible Resource identities");
         }
+        out.extend(self.copy(items, &resolved)?);
         Ok(())
     }
 
     fn copy(
         &self,
-        item: InventoryEntry,
+        items: Vec<InventoryEntry>,
         resolved: &ResolvedApplication,
-    ) -> Result<PromotionResult> {
-        if item.id_scope != IdScope::Universal {
-            bail!(
-                "Resource {} has Target-scoped identity and cannot be promoted",
-                item.id
-            );
+    ) -> Result<Vec<PromotionResult>> {
+        // Separate adoptions can assign a shared filename to different IDs.
+        // Resolve the whole route by identity before replacing any files.
+        let existing = self.to.existing_resources()?;
+        let mut identities = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut writes = Vec::with_capacity(items.len());
+        for mut item in items {
+            let key = resource_key(&item);
+            if !identities.insert(key.clone()) {
+                bail!("duplicate Promotion source ID {}", item.id);
+            }
+            let rt = resolved
+                .resource_types
+                .get(&item.resource_type)
+                .context("Promotion Resource Type unavailable at destination")?;
+            item.value = self.to.normalize(&item, rt)?;
+            if existing.deletions.contains(&key) {
+                bail!(
+                    "Promotion destination has a Deletion Marker for {}",
+                    item.id
+                );
+            }
+            let path = self
+                .to
+                .destination_path(&item, rt, existing.paths.get(&key))?;
+            if !paths.insert(path.as_os_str().to_ascii_lowercase()) {
+                bail!("duplicate Promotion destination: {}", path.display());
+            }
+            writes.push((item, path, rt));
         }
-        let filename = Path::new(&item.path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("Resource filename is not valid UTF-8")?;
-        let namespace = item.namespace.as_deref();
-        let directory = resource_directory_in_namespace(
-            self.to.root,
-            self.to.project,
-            self.to.environment,
-            self.to.target,
-            namespace,
-            &item.resource_type,
-        );
-        let resource_type = &resolved.resource_types[&item.resource_type];
-        let value = self.to.normalize(&item, resource_type)?;
-        let path = resource_path(&directory, &value, resource_type, filename)?;
-        write_canonical_resource(&path, &value, resource_type)?;
-        Ok(self.result(Some(item), "promoted"))
+        let mut results = Vec::with_capacity(writes.len());
+        for (item, path, rt) in writes {
+            write_canonical_resource(&path, &item.value, rt)?;
+            results.push(self.result(Some(item), "promoted"));
+        }
+        Ok(results)
     }
 
     fn result(&self, item: Option<InventoryEntry>, outcome: &str) -> PromotionResult {
@@ -294,7 +343,94 @@ impl PromotionRoute<'_> {
     }
 }
 
+type ResourceKey = (Option<String>, String, String);
+
+struct ExistingResources {
+    paths: BTreeMap<ResourceKey, PathBuf>,
+    deletions: BTreeSet<ResourceKey>,
+}
+
+fn resource_key(item: &InventoryEntry) -> ResourceKey {
+    (
+        item.namespace.clone(),
+        item.resource_type.clone(),
+        item.id.clone(),
+    )
+}
+
 impl Destination<'_> {
+    fn existing_resources(&self) -> Result<ExistingResources> {
+        let selection = Selection {
+            environment: Some(self.environment.into()),
+            targets: vec![self.target.into()],
+            ..Default::default()
+        };
+        let mut paths = BTreeMap::new();
+        for item in list_inventory(self.root, &selection)? {
+            if paths
+                .insert(resource_key(&item), self.root.join(&item.path))
+                .is_some()
+            {
+                bail!("duplicate Promotion destination ID {}", item.id);
+            }
+        }
+        let deletions = super::deletion_markers(self.root, &selection)?
+            .into_iter()
+            .map(|(_, marker)| (marker.namespace, marker.resource_type, marker.id))
+            .collect();
+        Ok(ExistingResources { paths, deletions })
+    }
+
+    fn destination_path(
+        &self,
+        item: &InventoryEntry,
+        rt: &crate::ResourceType,
+        existing: Option<&PathBuf>,
+    ) -> Result<PathBuf> {
+        if item.id_scope != IdScope::Universal {
+            bail!(
+                "Resource {} has Target-scoped identity and cannot be promoted",
+                item.id
+            );
+        }
+        let path = match existing {
+            Some(path) => path.clone(),
+            None => self.new_path(item, rt)?,
+        };
+        if rt.filesystem.is_none() {
+            self.require_free_path(&path.with_extension("taku.tmp"))?;
+        }
+        self.require_free_path(&path.with_extension("delete.yaml"))?;
+        Ok(path)
+    }
+
+    fn require_free_path(&self, path: &Path) -> Result<()> {
+        reject_symlink_components(self.root, path)?;
+        if path.try_exists()? {
+            bail!("Promotion destination already occupied: {}", path.display());
+        }
+        Ok(())
+    }
+
+    fn new_path(&self, item: &InventoryEntry, rt: &crate::ResourceType) -> Result<PathBuf> {
+        let filename = Path::new(&item.path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("Resource filename is not valid UTF-8")?;
+        let namespace = item.namespace.as_deref();
+        let directory = resource_directory_in_namespace(
+            self.root,
+            self.project,
+            self.environment,
+            self.target,
+            namespace,
+            &item.resource_type,
+        );
+        let path = resource_path(&directory, &item.value, rt, filename)?;
+        self.require_free_path(&path)?;
+        Ok(path)
+    }
+
     fn target_config(&self) -> Result<&TargetConfig> {
         require_target(
             &self.project.environments[self.environment].targets,
