@@ -1,8 +1,11 @@
 mod discovery;
 mod fetch;
 mod query;
+pub(crate) mod reads;
 
+pub(crate) use discovery::{RemoteDiscovery, discover_remote};
 pub use fetch::fetch;
+pub(crate) use query::remote_query;
 pub use query::{remote_list, remote_list_read_only, remote_resource_types_read_only};
 
 use crate::SCHEMA_VERSION;
@@ -59,6 +62,8 @@ pub struct ObservationFile {
     pub catalog_version: String,
     #[serde(default)]
     pub definitions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_pointers: Option<Vec<String>>,
     pub resources: BTreeMap<String, Observation>,
 }
 

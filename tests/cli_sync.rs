@@ -361,6 +361,7 @@ fn remote_completion_lists_untracked_ids_without_persisting_operational_state() 
     let mut definition: serde_yaml::Value =
         serde_yaml::from_str(&std::fs::read_to_string(&definition_path).unwrap()).unwrap();
     let mut non_many = definition["resource_types"]["ingest_pipelines"][0].clone();
+    non_many["operations"]["list"]["hydrates"] = false.into();
     non_many["operations"]["list"]["cardinality"] = serde_yaml::Value::String("one".into());
     non_many["operations"]["list"]["response"] = serde_yaml::Value::Null;
     definition["resource_types"]["single_list"] = serde_yaml::Value::Sequence(vec![non_many]);

@@ -1,3 +1,4 @@
+mod identity;
 mod metadata;
 mod operation;
 
@@ -127,6 +128,7 @@ impl ResourceValidation<'_> {
         if reserved_canonical_pointer(&resource_type.id.pointer) {
             bail!("Resource Type {name} identity pointer is reserved for Taku state");
         }
+        identity::validate(resource_type, name)?;
         self.validate_display_name()?;
         let reserved = resource_type
             .display_name
@@ -254,6 +256,34 @@ operations:
 "#
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn composite_id_fields_are_ordered_distinct_and_protected() {
+        let mut valid = resource_type("");
+        valid.id.pointers = Some(vec!["/type".into(), "/id".into()]);
+        validate_resource_type(&valid, "item").unwrap();
+        for fields in [
+            "[]",
+            "[/id]",
+            "[/id,/type]",
+            "[/id,/id]",
+            "[/_taku,/id]",
+            "[/a/b,/id]",
+            "[/a~2,/id]",
+        ] {
+            let mut invalid = valid.clone();
+            invalid.id.pointers = Some(serde_yaml::from_str(fields).unwrap());
+            assert!(
+                validate_resource_type(&invalid, "item").is_err(),
+                "{fields}"
+            );
+        }
+        for extra in ["metadata: { fields: [/type] }", "sensitive_fields: [/type]"] {
+            let mut invalid = resource_type(extra);
+            invalid.id = valid.id.clone();
+            assert!(validate_resource_type(&invalid, "item").is_err(), "{extra}");
+        }
     }
 
     #[test]

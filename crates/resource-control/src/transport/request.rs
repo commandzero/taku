@@ -167,20 +167,35 @@ struct TemplateValues<'a> {
     resource: Option<&'a Value>,
 }
 
+impl TemplateValues<'_> {
+    fn token(&self, key: &str) -> Option<&str> {
+        match key {
+            "id" => Some(self.id.unwrap_or_default()),
+            "namespace" => Some(self.namespace.unwrap_or_default()),
+            _ => self.resource?.get(key)?.as_str(),
+        }
+    }
+}
+
 fn render_tokens(
     template: &str,
     values: TemplateValues<'_>,
     encode: impl Fn(&str) -> String,
 ) -> String {
-    let mut rendered = template.replace("{id}", &encode(values.id.unwrap_or("")));
-    rendered = rendered.replace("{namespace}", &encode(values.namespace.unwrap_or("")));
-    let fields = values
-        .resource
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten();
-    for (name, value) in fields.filter_map(|(name, value)| Some((name, value.as_str()?))) {
-        rendered = rendered.replace(&format!("{{{name}}}"), &encode(value));
+    // Only inspect the template. An inserted ID or other field may itself
+    // contain literal braces that must survive the request unchanged.
+    let mut parts = template.split('{');
+    let mut rendered = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some((key, suffix)) = part.split_once('}')
+            && let Some(value) = values.token(key)
+        {
+            rendered.push_str(&encode(value));
+            rendered.push_str(suffix);
+        } else {
+            rendered.push('{');
+            rendered.push_str(part);
+        }
     }
     rendered
 }
@@ -215,4 +230,53 @@ pub(super) fn attach_body(
         request.json(values)
     };
     Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OperationInput, build_request_body, render_path};
+    use crate::ResourceType;
+    use serde_json::json;
+
+    #[test]
+    fn composite_wire_values_remain_literal_in_body_and_encoded_once_in_path() {
+        let resource_type: ResourceType = serde_yaml::from_str(
+            r#"
+id: {pointer: /id, pointers: [/type, /id], scope: universal}
+display_name: {strategy: id}
+operations:
+  read:
+    method: POST
+    path: "/s/{namespace}/{type}/{id}"
+    body: {objects: [{type: "{type}", id: "{id}"}], scope: "{namespace}:{id}:{unknown}"}
+"#,
+        )
+        .unwrap();
+        let resource = json!({
+            "type":"dashboard",
+            "id":"{type}/a:b%20{namespace}",
+            "namespace":"other"
+        });
+        let input = OperationInput {
+            namespace: Some("team {type}"),
+            id: Some("dashboard:%7Btype%7D%2Fa%3Ab%2520%7Bnamespace%7D"),
+            context: Some(&resource),
+            ..Default::default()
+        }
+        .wire_input(&resource_type)
+        .unwrap();
+        let read = resource_type.operations.read.as_ref().unwrap();
+        let rendered = render_path(&read.path, input.namespace, input.id, input.context);
+        assert_eq!(
+            rendered,
+            "/s/team%20%7Btype%7D/dashboard/%7Btype%7D%2Fa%3Ab%2520%7Bnamespace%7D"
+        );
+        assert_eq!(
+            build_request_body(read, input).unwrap(),
+            Some(vec![json!({
+                "objects":[{"type":"dashboard","id":"{type}/a:b%20{namespace}"}],
+                "scope":"team {type}:{type}/a:b%20{namespace}:{unknown}"
+            })])
+        );
+    }
 }

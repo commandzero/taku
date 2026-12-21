@@ -274,6 +274,9 @@ pub struct ReferencedFiles {
 #[serde(deny_unknown_fields)]
 pub struct Identity {
     pub pointer: String,
+    /// Ordered canonical identity fields, ending with the wire identity pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointers: Option<Vec<String>>,
     pub scope: IdScope,
 }
 
@@ -404,6 +407,9 @@ pub struct Operation {
     pub identity_in_body: Option<bool>,
     #[serde(default)]
     pub skip_unidentified: bool,
+    /// List entries contain the complete normalized Read representation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hydrates: bool,
     #[serde(default)]
     pub outcomes: BTreeMap<u16, Outcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -862,7 +868,7 @@ pub enum Transformation {
 
 pub(crate) fn sensitive_field_conflicts(resource_type: &ResourceType, pointer: &str) -> bool {
     let overlaps = |required: &str| json_pointers_overlap(pointer, required);
-    overlaps(&resource_type.id.pointer)
+    resource_type.id.fields().any(&overlaps)
         || resource_type.display_name.pointers().any(&overlaps)
         || resource_type.transformations.iter().any(|transformation| {
             matches!(

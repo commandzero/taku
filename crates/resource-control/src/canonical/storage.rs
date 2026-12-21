@@ -112,7 +112,7 @@ fn render_json5(value: &Value, pointer: &str, indent: usize, embedded_yaml: &[St
 }
 
 fn use_triple_quotes(text: &str) -> bool {
-    text.contains('\n') && !text.contains("\"\"\"")
+    text.contains('\n') && !text.contains("\"\"\"") && !text.ends_with('"')
 }
 
 pub(crate) fn remove_canonical_resource(path: &Path) -> Result<()> {
@@ -214,6 +214,50 @@ mod tests {
         assert!(!text.contains("\"yaml\": \"\"\""));
         let parsed: Value = crate::extended_json::decode(&text).unwrap();
         assert_eq!(parsed, value);
+    }
+
+    #[test]
+    fn quoted_yaml_endings_read_legacy_files_and_write_unambiguous_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workflow.json");
+        for yaml in [
+            "name: Workflow\ndescription: \"hello\"",
+            "name: Workflow\ndescription: \"\"",
+        ] {
+            let value = json!({"yaml": yaml});
+            let legacy = format!(r#"{{"yaml": """{yaml}"""}}"#);
+            std::fs::write(&path, legacy).unwrap();
+            assert_eq!(parse_resource(&path).unwrap(), value);
+
+            write_resource_with_embedded_yaml(&path, &value, &["/yaml".to_owned()]).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+            assert_eq!(parse_resource(&path).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn triple_quotes_ignore_comments_and_escaped_json5_literals() {
+        let input = r##"{
+            // """ not a string
+            label: 'it\'s """',
+            /* """ */
+            other: "\" //",
+            yaml: """# é
+name: "test"""",
+            next: """another
+line"""
+        }"##;
+        let parsed: Value = crate::extended_json::decode(input).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "label": "it's \"\"\"",
+                "other": "\" //",
+                "yaml": "# é\nname: \"test\"",
+                "next": "another\nline"
+            })
+        );
     }
 
     #[test]

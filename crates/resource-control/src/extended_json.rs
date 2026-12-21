@@ -12,6 +12,13 @@ pub(crate) fn decode(input: &str) -> Result<Value, Error> {
             let end = body
                 .find("\"\"\"")
                 .ok_or_else(|| at(input, cursor, "unterminated triple string"))?;
+            // Legacy writers placed up to two final YAML quotes next to the delimiter.
+            let trailing = body[end + 3..]
+                .bytes()
+                .take(2)
+                .take_while(|&b| b == b'"')
+                .count();
+            let end = end + trailing;
             normalized.replace(input, cursor, &body[..end]);
             cursor += end + 6;
         } else {

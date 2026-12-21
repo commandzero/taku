@@ -42,7 +42,29 @@ struct Case {
     target: String,
     resource_type: String,
     namespace: Option<String>,
+    selector: Option<String>,
     steps: Vec<Step>,
+}
+
+impl Case {
+    fn validate_selector(&self) -> Result<()> {
+        let Some(selector) = &self.selector else {
+            return Ok(());
+        };
+        let mut components = selector.split(':');
+        ensure!(
+            components.next_back() == Some("{{id}}"),
+            "selector must end with a generated {{{{id}}}} component"
+        );
+        for prefix in components {
+            safe_component(prefix).context("invalid selector prefix")?;
+        }
+        Ok(())
+    }
+
+    fn selected_id<'a>(&'a self, wire_id: &'a str) -> &'a str {
+        self.selector.as_deref().unwrap_or(wire_id)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -122,7 +144,7 @@ impl CliCommand {
             self.name().into(),
             case.target.clone(),
             case.resource_type.clone(),
-            id.into(),
+            case.selected_id(id).into(),
             "--environment".into(),
             "live".into(),
         ];
@@ -248,6 +270,7 @@ fn validate_case(case: &Case) -> Result<()> {
     safe_component(&case.name)?;
     safe_component(&case.target)?;
     safe_component(&case.resource_type)?;
+    case.validate_selector()?;
     ensure!(
         matches!(case.steps.first(), Some(Step::Http {
         method: HttpMethod::Get | HttpMethod::Post, path, body, status: 404, ..
@@ -360,16 +383,6 @@ impl Redactor {
 // A CLI can persist an API response before this harness sees it. Scrub known
 // environment values after each child exits and fail the step if that happened.
 // This is best-effort literal/JSON-escaped matching, not arbitrary secret discovery.
-fn scrub_file(path: &Path, redactor: &Redactor) -> Result<bool> {
-    let original = fs::read(path)?;
-    let bytes = scrub_bytes(&original, redactor);
-    if bytes == original {
-        return Ok(false);
-    }
-    fs::write(path, bytes)?;
-    Ok(true)
-}
-
 fn scrub_project(directory: &Path, redactor: &Redactor) -> Result<bool> {
     let mut leaked = false;
     for entry in fs::read_dir(directory)? {
@@ -386,6 +399,31 @@ fn scrub_project(directory: &Path, redactor: &Redactor) -> Result<bool> {
         }
     }
     Ok(leaked)
+}
+
+fn scrub_file(path: &Path, redactor: &Redactor) -> Result<bool> {
+    let original = fs::read(path)?;
+    let mut bytes = original.clone();
+    for secret in &redactor.0 {
+        let mut remainder = bytes.as_slice();
+        let mut clean = Vec::new();
+        while let Some(index) = remainder
+            .windows(secret.len())
+            .position(|part| part == secret.as_bytes())
+        {
+            clean.extend_from_slice(&remainder[..index]);
+            clean.extend_from_slice(b"[REDACTED]");
+            remainder = &remainder[index + secret.len()..];
+        }
+        clean.extend_from_slice(remainder);
+        bytes = clean;
+    }
+
+    if bytes == original {
+        return Ok(false);
+    }
+    fs::write(path, bytes)?;
+    Ok(true)
 }
 
 struct ReadyTarget {
@@ -447,153 +485,24 @@ fn request_url(base: &reqwest::Url, path: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-fn scrub_bytes(original: &[u8], redactor: &Redactor) -> Vec<u8> {
-    let mut bytes = original.to_vec();
-    for secret in &redactor.0 {
-        let mut remainder = bytes.as_slice();
-        let mut clean = Vec::new();
-        while let Some(index) = remainder
-            .windows(secret.len())
-            .position(|part| part == secret.as_bytes())
-        {
-            clean.extend_from_slice(&remainder[..index]);
-            clean.extend_from_slice(b"[REDACTED]");
-            remainder = &remainder[index + secret.len()..];
-        }
-        clean.extend_from_slice(remainder);
-        bytes = clean;
-    }
-    bytes
+struct ApplicationFiles {
+    name: String,
+    files: BTreeMap<String, String>,
+    resource_types: BTreeSet<String>,
+    evidence: Value,
 }
 
-fn validate_step(step: &Step, target: &ReadyTarget) -> Result<()> {
-    match step {
-        Step::Http { path, .. } => {
-            request_url(&target.url, path)?;
-        }
-        Step::File { path, .. } | Step::Write { path, .. } | Step::Replace { path, .. } => {
-            file_path(path)?
-        }
-        _ => {}
-    }
-    let assertions = match step {
-        Step::Http { assertions, .. }
-        | Step::Cli { assertions, .. }
-        | Step::File { assertions, .. } => assertions.as_slice(),
-        _ => &[],
-    };
-    for assertion in assertions {
-        if let Assertion::Json { pointer, .. } = assertion {
-            ensure!(valid_pointer(pointer), "invalid JSON pointer");
-        }
-    }
-    Ok(())
-}
-
-fn prepare_cases(
-    inputs: Vec<Case>,
-    run: &str,
-    targets: &BTreeMap<String, ReadyTarget>,
-) -> Result<Vec<Case>> {
-    let mut cases = Vec::new();
-    let mut names = BTreeSet::new();
-    for case in inputs {
-        validate_case(&case).with_context(|| format!("case {}", case.name))?;
-        ensure!(names.insert(case.name.clone()), "duplicate case name");
-        let id = format!("{run}-{}", case.name);
-        let case: Case = serde_json::from_value(render(serde_json::to_value(case)?, run, &id)?)?;
-        safe_component(&case.target)?;
-        safe_component(&case.resource_type)?;
-        if let Some(namespace) = &case.namespace {
-            safe_component(namespace)?;
-        }
-        let target = targets
-            .get(&case.target)
-            .context("case references an unknown target")?;
+impl Target {
+    fn load_application(&self, directory: &Path, redactor: &Redactor) -> Result<ApplicationFiles> {
         ensure!(
-            target.resource_types.contains(&case.resource_type),
-            "unknown resource type in case {}",
-            case.name
-        );
-        for step in &case.steps {
-            validate_step(step, target)?;
-        }
-        cases.push(case);
-    }
-    Ok(cases)
-}
-
-fn target_url(target: &Target, environment: &BTreeMap<String, String>) -> Result<reqwest::Url> {
-    let url = reqwest::Url::parse(&environment[&target.url_env])
-        .map_err(|_| anyhow::anyhow!("invalid URL in {}", target.url_env))?;
-    ensure!(
-        matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none(),
-        "target URL must be HTTP(S), without credentials, query, or fragment"
-    );
-    Ok(url)
-}
-
-fn target_headers(
-    target: &Target,
-    environment: &BTreeMap<String, String>,
-) -> Result<(HeaderMap, BTreeMap<&'static str, String>)> {
-    let mut headers = HeaderMap::new();
-    for (name, value) in &target.headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).context("invalid header name")?;
-        ensure!(
-            !matches!(
-                name.as_str(),
-                "authorization" | "proxy-authorization" | "cookie" | "host"
-            ),
-            "use authorization_env for credentials; host/cookie overrides are not supported"
-        );
-        headers.insert(
-            name,
-            HeaderValue::from_str(value).context("invalid header value")?,
-        );
-    }
-    let mut fields = BTreeMap::from([("url", target.url_env.clone())]);
-    if let Some(variable) = &target.authorization_env {
-        let mut value = HeaderValue::from_str(&environment[variable])
-            .context("invalid authorization header")?;
-        value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, value);
-        fields.insert("authorization", variable.clone());
-    }
-    Ok((headers, fields))
-}
-
-fn prepare_targets(
-    inputs: BTreeMap<String, Target>,
-    environment: &BTreeMap<String, String>,
-    directory: &Path,
-    redactor: &Redactor,
-) -> Result<BTreeMap<String, ReadyTarget>> {
-    let mut targets = BTreeMap::new();
-    let mut applications = BTreeMap::new();
-    for (name, target) in inputs {
-        safe_component(&name)?;
-        let definition = serde_json::to_string(&target)?;
-        ensure!(
-            !definition.contains("{{run}}") && !definition.contains("{{id}}"),
-            "target definitions cannot contain case templates"
-        );
-        let url = target_url(&target, environment)?;
-        let (headers, fields) = target_headers(&target, environment)?;
-        ensure!(
-            !target.application.is_absolute()
-                && target
+            !self.application.is_absolute()
+                && self
                     .application
                     .file_name()
                     .is_some_and(|n| n == "application.yaml"),
             "application must be a suite-relative application.yaml path"
         );
-        let source = directory.join(&target.application);
+        let source = directory.join(&self.application);
         let application_text =
             fs::read_to_string(&source).context("cannot read application.yaml")?;
         redactor.check(&application_text)?;
@@ -631,40 +540,189 @@ fn prepare_targets(
             files.len() > 1,
             "application has no sibling version-*.yaml catalogs"
         );
-        if let Some(previous) = applications.insert(application_name.clone(), files.clone()) {
-            ensure!(
-                previous == files,
-                "conflicting catalogs for the same application name"
-            );
-        }
         let evidence = json!({
             "application": application_name,
-            "application_path": target.application,
+            "application_path": self.application,
             "definition_version": application.version,
             "catalogs": catalogs,
-            "url_env": target.url_env,
-            "authorization_env": target.authorization_env,
+            "url_env": self.url_env,
+            "authorization_env": self.authorization_env,
         });
+
+        Ok(ApplicationFiles {
+            name: application_name,
+            files,
+            resource_types,
+            evidence,
+        })
+    }
+
+    fn url(&self, environment: &BTreeMap<String, String>) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(&environment[&self.url_env])
+            .map_err(|_| anyhow::anyhow!("invalid URL in {}", self.url_env))?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "target URL must be HTTP(S), without credentials, query, or fragment"
+        );
+
+        Ok(url)
+    }
+
+    fn request_headers(&self, environment: &BTreeMap<String, String>) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        for (name, value) in &self.headers {
+            let name = HeaderName::from_bytes(name.as_bytes()).context("invalid header name")?;
+            ensure!(
+                !matches!(
+                    name.as_str(),
+                    "authorization" | "proxy-authorization" | "cookie" | "host"
+                ),
+                "use authorization_env for credentials; host/cookie overrides are not supported"
+            );
+            headers.insert(
+                name,
+                HeaderValue::from_str(value).context("invalid header value")?,
+            );
+        }
+        if let Some(variable) = &self.authorization_env {
+            let mut value = HeaderValue::from_str(&environment[variable])
+                .context("invalid authorization header")?;
+            value.set_sensitive(true);
+            headers.insert(AUTHORIZATION, value);
+        }
+        Ok(headers)
+    }
+
+    fn prepare(
+        &self,
+        directory: &Path,
+        environment: &BTreeMap<String, String>,
+        redactor: &Redactor,
+    ) -> Result<ReadyTarget> {
+        let definition = serde_json::to_string(self)?;
+        ensure!(
+            !definition.contains("{{run}}") && !definition.contains("{{id}}"),
+            "target definitions cannot contain case templates"
+        );
+
+        let url = self.url(environment)?;
+        let headers = self.request_headers(environment)?;
+        let mut fields = BTreeMap::from([("url", self.url_env.clone())]);
+        if let Some(variable) = &self.authorization_env {
+            fields.insert("authorization", variable.clone());
+        }
+
+        let ApplicationFiles {
+            name: application_name,
+            files,
+            resource_types,
+            evidence,
+        } = self.load_application(directory, redactor)?;
         let config = json!({
             "application": application_name,
             "url": "http://taku-live.invalid",
             "auth": {"fields": fields},
-            "headers": target.headers,
+            "headers": self.headers,
         });
-        targets.insert(
-            name,
-            ReadyTarget {
-                url,
-                headers,
-                config,
-                application: application_name,
-                files,
-                resource_types,
-                evidence,
-            },
-        );
+
+        Ok(ReadyTarget {
+            url,
+            headers,
+            config,
+            application: application_name,
+            files,
+            resource_types,
+            evidence,
+        })
+    }
+}
+
+fn prepare_targets(
+    definitions: BTreeMap<String, Target>,
+    directory: &Path,
+    environment: &BTreeMap<String, String>,
+    redactor: &Redactor,
+) -> Result<BTreeMap<String, ReadyTarget>> {
+    let mut targets = BTreeMap::new();
+    let mut applications = BTreeMap::new();
+    for (name, definition) in definitions {
+        safe_component(&name)?;
+        let target = definition.prepare(directory, environment, redactor)?;
+        if let Some(previous) =
+            applications.insert(target.application.clone(), target.files.clone())
+        {
+            ensure!(
+                previous == target.files,
+                "conflicting catalogs for the same application name"
+            );
+        }
+        targets.insert(name, target);
     }
     Ok(targets)
+}
+
+fn validate_step(step: &Step, target: &ReadyTarget) -> Result<()> {
+    match step {
+        Step::Http { path, .. } => {
+            request_url(&target.url, path)?;
+        }
+        Step::File { path, .. } | Step::Write { path, .. } | Step::Replace { path, .. } => {
+            file_path(path)?
+        }
+        _ => {}
+    }
+    let assertions = match step {
+        Step::Http { assertions, .. }
+        | Step::Cli { assertions, .. }
+        | Step::File { assertions, .. } => assertions.as_slice(),
+        _ => &[],
+    };
+    for assertion in assertions {
+        if let Assertion::Json { pointer, .. } = assertion {
+            ensure!(valid_pointer(pointer), "invalid JSON pointer");
+        }
+    }
+
+    Ok(())
+}
+
+fn prepare_cases(
+    definitions: Vec<Case>,
+    run: &str,
+    targets: &BTreeMap<String, ReadyTarget>,
+) -> Result<Vec<Case>> {
+    let mut cases = Vec::new();
+    let mut names = BTreeSet::new();
+    for case in definitions {
+        validate_case(&case).with_context(|| format!("case {}", case.name))?;
+        ensure!(names.insert(case.name.clone()), "duplicate case name");
+        let id = format!("{run}-{}", case.name);
+        let case: Case = serde_json::from_value(render(serde_json::to_value(case)?, run, &id)?)?;
+        safe_component(&case.target)?;
+        safe_component(&case.resource_type)?;
+        if let Some(namespace) = &case.namespace {
+            safe_component(namespace)?;
+        }
+        let target = targets
+            .get(&case.target)
+            .context("case references an unknown target")?;
+        ensure!(
+            target.resource_types.contains(&case.resource_type),
+            "unknown resource type in case {}",
+            case.name
+        );
+        for step in &case.steps {
+            validate_step(step, target)?;
+        }
+        cases.push(case);
+    }
+
+    Ok(cases)
 }
 
 impl ReadySuite {
@@ -697,7 +755,8 @@ impl ReadySuite {
         }
         let prepared = (|| {
             redactor.check(text)?;
-            let targets = prepare_targets(suite.targets, &environment, directory, &redactor)?;
+
+            let targets = prepare_targets(suite.targets, directory, &environment, &redactor)?;
             let cases = prepare_cases(suite.cases, &run, &targets)?;
             Ok((targets, cases))
         })();
@@ -770,7 +829,7 @@ impl ReadySuite {
         }
         let path = project.join(".taku/project.yaml");
         let mut config: Value = serde_yaml::from_str(&fs::read_to_string(&path)?)?;
-        // Declarative live suites name JSON paths and use JSON Pointer assertions.
+        // Live fixtures specify JSON file paths and JSON Pointer assertions.
         config["resource_format"] = json!("json");
         config["environments"]["live"]["targets"] = self
             .targets
@@ -867,7 +926,7 @@ impl ReadySuite {
                     "name": case.name, "target": case.target,
                     "application": self.targets[&case.target].application,
                     "resource_type": case.resource_type, "namespace": case.namespace,
-                    "id": format!("{}-{}", self.run, case.name),
+                    "id": case.selected_id(&format!("{}-{}", self.run, case.name)),
                     "status": "pending",
                     "steps": case.steps.iter().map(|step| json!({
                         "kind": serde_json::to_value(step).unwrap()["kind"],
@@ -881,17 +940,20 @@ impl ReadySuite {
             .iter()
             .map(|(name, target)| (name, &target.evidence))
             .collect();
+
         json!({
             "run": self.run, "status": "initializing", "setup": [],
             "targets": targets, "cases": cases,
         })
     }
+
     fn run(&self, root: &Path) -> Result<PathBuf> {
         ensure!(root.is_dir(), "artifact root must already exist");
         let directory = root.join(&self.run);
         fs::create_dir(&directory).context("cannot create unique artifact directory")?;
         let project = directory.join("project");
         let report_path = directory.join("report.json");
+
         let mut report = self.initial_report();
         self.save(&report_path, &report)?;
         if let Err(error) = self.initialize(&project, &mut report) {
@@ -1047,6 +1109,55 @@ fn live_settings(env: impl Fn(&str) -> Option<String>) -> Result<(PathBuf, PathB
         "TAKU_LIVE_ARTIFACTS must name an existing directory"
     );
     Ok((suite, artifacts))
+}
+
+#[test]
+fn composite_selector_keeps_the_generated_wire_id_for_independent_http_checks() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live");
+    let suite = ReadySuite::prepare(
+        include_str!("fixtures/live/saved-objects.yaml"),
+        &directory,
+        "taku-live-test".into(),
+        |name| match name {
+            "LIVE_KB_URL" => Some("http://127.0.0.1:1".into()),
+            "LIVE_KB_AUTHORIZATION" => Some("Bearer fixture-test-secret".into()),
+            _ => None,
+        },
+    )
+    .unwrap();
+    let case = &suite.cases[1];
+    let id = "taku-live-test-saved-object";
+    let selector = format!("dashboard:{id}");
+    assert_eq!(CliCommand::Fetch.args(case, id)[3], selector);
+    let report = suite.initial_report();
+    let entry = &report["cases"][1];
+    assert_eq!(entry["id"], selector);
+    assert_eq!(
+        entry["steps"][0]["spec"]["path"],
+        format!("/s/taku-live-test-space/api/saved_objects/dashboard/{id}")
+    );
+    let doc: Value =
+        serde_json::from_str(entry["steps"][1]["spec"]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(doc["_taku"]["id"], selector);
+    assert_eq!(doc["id"], id);
+}
+
+#[test]
+fn selector_must_retain_the_generated_id_and_safe_components() {
+    let mut suite: Suite =
+        serde_yaml::from_str(include_str!("fixtures/live/saved-objects.yaml")).unwrap();
+    let case = &mut suite.cases[1];
+    for selector in [
+        "dashboard:fixed",
+        "--all:{{id}}",
+        "a::{{id}}",
+        "../x:{{id}}",
+        "{{id}}:x",
+        "x{{id}}",
+    ] {
+        case.selector = Some(selector.into());
+        assert!(validate_case(case).is_err(), "accepted {selector}");
+    }
 }
 
 #[test]
