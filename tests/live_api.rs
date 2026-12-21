@@ -42,7 +42,29 @@ struct Case {
     target: String,
     resource_type: String,
     namespace: Option<String>,
+    selector: Option<String>,
     steps: Vec<Step>,
+}
+
+impl Case {
+    fn validate_selector(&self) -> Result<()> {
+        let Some(selector) = &self.selector else {
+            return Ok(());
+        };
+        let mut components = selector.split(':');
+        ensure!(
+            components.next_back() == Some("{{id}}"),
+            "selector must end with a generated {{{{id}}}} component"
+        );
+        for prefix in components {
+            safe_component(prefix).context("invalid selector prefix")?;
+        }
+        Ok(())
+    }
+
+    fn selected_id<'a>(&'a self, wire_id: &'a str) -> &'a str {
+        self.selector.as_deref().unwrap_or(wire_id)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -122,7 +144,7 @@ impl CliCommand {
             self.name().into(),
             case.target.clone(),
             case.resource_type.clone(),
-            id.into(),
+            case.selected_id(id).into(),
             "--environment".into(),
             "live".into(),
         ];
@@ -248,6 +270,7 @@ fn validate_case(case: &Case) -> Result<()> {
     safe_component(&case.name)?;
     safe_component(&case.target)?;
     safe_component(&case.resource_type)?;
+    case.validate_selector()?;
     ensure!(
         matches!(case.steps.first(), Some(Step::Http {
         method: HttpMethod::Get | HttpMethod::Post, path, body, status: 404, ..
@@ -901,7 +924,7 @@ impl ReadySuite {
                     "name": case.name, "target": case.target,
                     "application": self.targets[&case.target].application,
                     "resource_type": case.resource_type, "namespace": case.namespace,
-                    "id": format!("{}-{}", self.run, case.name),
+                    "id": case.selected_id(&format!("{}-{}", self.run, case.name)),
                     "status": "pending",
                     "steps": case.steps.iter().map(|step| json!({
                         "kind": serde_json::to_value(step).unwrap()["kind"],
@@ -1084,6 +1107,55 @@ fn live_settings(env: impl Fn(&str) -> Option<String>) -> Result<(PathBuf, PathB
         "TAKU_LIVE_ARTIFACTS must name an existing directory"
     );
     Ok((suite, artifacts))
+}
+
+#[test]
+fn composite_selector_keeps_the_generated_wire_id_for_independent_http_checks() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live");
+    let suite = ReadySuite::prepare(
+        include_str!("fixtures/live/saved-objects.yaml"),
+        &directory,
+        "taku-live-test".into(),
+        |name| match name {
+            "LIVE_KB_URL" => Some("http://127.0.0.1:1".into()),
+            "LIVE_KB_AUTHORIZATION" => Some("Bearer fixture-test-secret".into()),
+            _ => None,
+        },
+    )
+    .unwrap();
+    let case = &suite.cases[1];
+    let id = "taku-live-test-saved-object";
+    let selector = format!("dashboard:{id}");
+    assert_eq!(CliCommand::Fetch.args(case, id)[3], selector);
+    let report = suite.initial_report();
+    let entry = &report["cases"][1];
+    assert_eq!(entry["id"], selector);
+    assert_eq!(
+        entry["steps"][0]["spec"]["path"],
+        format!("/s/taku-live-test-space/api/saved_objects/dashboard/{id}")
+    );
+    let doc: Value =
+        serde_json::from_str(entry["steps"][1]["spec"]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(doc["_taku"]["id"], selector);
+    assert_eq!(doc["id"], id);
+}
+
+#[test]
+fn selector_must_retain_the_generated_id_and_safe_components() {
+    let mut suite: Suite =
+        serde_yaml::from_str(include_str!("fixtures/live/saved-objects.yaml")).unwrap();
+    let case = &mut suite.cases[1];
+    for selector in [
+        "dashboard:fixed",
+        "--all:{{id}}",
+        "a::{{id}}",
+        "../x:{{id}}",
+        "{{id}}:x",
+        "x{{id}}",
+    ] {
+        case.selector = Some(selector.into());
+        assert!(validate_case(case).is_err(), "accepted {selector}");
+    }
 }
 
 #[test]

@@ -43,7 +43,7 @@ Unknown fields are rejected at every suite, target, case, step, and assertion le
 | --- | --- |
 | Suite | `targets`: map of target names to target definitions; `cases`: ordered list of cases. |
 | Target | Required `application`: suite-relative path ending in `application.yaml`; required `url_env`: environment variable name; optional `authorization_env`: environment variable name; optional `headers`: string-to-string map, defaults to `{}`. |
-| Case | Required `name`, `target`, `resource_type`, and `steps`; optional `namespace`. |
+| Case | Required `name`, `target`, `resource_type`, and `steps`; optional `namespace` and `selector`. |
 
 A target's `application.yaml` must have sibling `version-*.yaml` catalogs. Catalog Application names must match; definitions for the same Application name must agree across targets. The harness copies these definitions into the generated project and uses Taku's real catalog parser. A case must reference a configured target and a Resource Type present in its catalogs; live version discovery still determines the applicable catalog at runtime.
 
@@ -56,7 +56,9 @@ Target headers are shared by direct HTTP steps and the CLI target configuration.
 Templates expand in parsed case string values and object keys, including paths, JSON request bodies, file contents, assertions, and namespace:
 
 - `{{run}}`: `taku-live-<Unix timestamp in nanoseconds>-<process ID>`, shared across cases.
-- `{{id}}`: `<run>-<case name>`, the exact Resource ID selected by every CLI step in that case.
+- `{{id}}` expands to `<run>-<case name>`, the generated wire ID used by direct API checks.
+
+By default the CLI and the case report use the generated ID. For a compound Resource ID, set a case-level `selector` such as `"dashboard:{{id}}"`. It must end with a literal `{{id}}` component. Each preceding colon-separated component must follow the same ASCII rules as a case name. Files authored by the suite should store the rendered selector in `/_taku/id` and retain the generated wire ID in the API field.
 
 Expansion is literal substitution, not shell expansion or a general template language. Duplicate object keys introduced by expansion are rejected. Target definitions cannot contain either template. Use `{{run}}` for a shared unique Kibana space and `{{id}}` for a case's resource. CLI IDs are assigned by the harness, not supplied in a step.
 
@@ -119,7 +121,7 @@ The report is written before setup and updated through execution. It contains:
 
 - Run identifier and overall status; initialization error if applicable.
 - Setup command observations (`git init`, `taku init`, `taku app`).
-- Case inventory: name, target, Application, Resource Type, namespace, generated ID, and status.
+- Case inventory: name, target, Application, Resource Type, namespace, selected Resource ID, and status.
 - Application definition/catalog versions and target environment-variable names.
 - Per-step rendered specification (including path/command, request body, and assertions), kind, status, error when present, and captured HTTP status, exit code, stdout, and stderr.
 
