@@ -6,6 +6,8 @@ use tempfile::TempDir;
 
 #[path = "cli_sync/fake.rs"]
 mod fake;
+#[path = "cli_sync/migration.rs"]
+mod migration;
 
 #[path = "cli_sync/deletion.rs"]
 mod deletion;
@@ -325,7 +327,7 @@ fn remote_list_add_remove_and_forget_preserve_partial_inventory_safety() {
     assert!(
         project
             .path()
-            .join("es/ingest_pipelines/Second-pipe-2.json")
+            .join("es/ingest_pipelines/Second-pipe-2.toon")
             .is_file()
     );
 

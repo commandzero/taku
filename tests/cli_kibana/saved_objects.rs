@@ -101,7 +101,7 @@ fn kibana_ndjson_is_unbundled_to_canonical_resources_and_rebuilt_only_for_push()
     );
     let path = project
         .path()
-        .join("kb/esdiag/saved_objects/visualization/Chart-obj-1.json");
+        .join("kb/esdiag/saved_objects/visualization/Chart-obj-1.toon");
     let canonical = read_canonical_export(&project, &path);
     run(
         &project,
@@ -168,9 +168,9 @@ fn assert_ndjson_import(fake: &Fake) {
 }
 
 fn edit_saved_objects(project: &TempDir, path: &Path, canonical: &str) {
-    let mut value: Value = serde_json::from_str(canonical).unwrap();
+    let mut value: Value = toon_format::decode_strict(canonical).unwrap();
     value["attributes"]["visState"]["a"] = json!(2);
-    std::fs::write(path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    std::fs::write(path, toon_format::encode_default(&value).unwrap()).unwrap();
     let second_path = project
         .path()
         .join("kb/esdiag/saved_objects/visualization/Second.json");
@@ -205,12 +205,13 @@ fn read_canonical_export(project: &TempDir, path: &Path) -> String {
     assert!(
         !project
             .path()
-            .join("kb/esdiag/saved_objects/Chart-obj-1.json")
+            .join("kb/esdiag/saved_objects/Chart-obj-1.toon")
             .exists()
     );
-    assert!(canonical.contains("\"visState\": {"));
+    assert!(canonical.contains("visState:"));
     assert!(canonical.contains("# keep\\nx: 1"));
-    assert!(!canonical.contains("\"sort\""));
+    let value: Value = toon_format::decode_strict(&canonical).unwrap();
+    assert!(value.get("sort").is_none());
     assert!(
         !project
             .path()
@@ -354,7 +355,7 @@ fn saved_object_filenames_use_the_first_available_display_name_pointer() {
     assert!(
         project
             .path()
-            .join("kb/esdiag/saved_objects/tag/ESDiag-208ebb83.json")
+            .join("kb/esdiag/saved_objects/tag/ESDiag-208ebb83.toon")
             .is_file()
     );
 }

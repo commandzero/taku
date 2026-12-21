@@ -73,6 +73,7 @@ pub fn initialize(
         bail!("Project is already initialized");
     }
     let project = Project {
+        resource_format: crate::ResourceFormat::Toon,
         schema_version: SCHEMA_VERSION,
         layout,
         environments,
@@ -95,6 +96,9 @@ pub fn initialize(
 
 pub fn load_project(root: &Path) -> Result<Project> {
     let root = git_root(root)?;
+    if root.join(crate::migration::ACTIVE).try_exists()? {
+        bail!("interrupted TOON migration, run taku migrate --to toon --apply to recover");
+    }
     let text = fs::read_to_string(root.join(".taku/project.yaml")).context("not a Taku Project")?;
     let project: Project = serde_yaml::from_str(&text).context("invalid Project metadata")?;
     if project.schema_version != SCHEMA_VERSION {

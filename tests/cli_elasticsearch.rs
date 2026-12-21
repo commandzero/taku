@@ -11,180 +11,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
 
-#[derive(Clone, Debug)]
-struct ScriptedResponse {
-    status: u16,
-    body: String,
-}
-
-#[derive(Clone, Debug)]
-struct CapturedRequest {
-    method: String,
-    path: String,
-    body: String,
-}
-
-type ScriptedRoutes = Arc<Mutex<BTreeMap<(String, String), VecDeque<ScriptedResponse>>>>;
-
-struct ScriptedApi {
-    url: String,
-    routes: ScriptedRoutes,
-    requests: Arc<Mutex<Vec<CapturedRequest>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl ScriptedApi {
-    fn start() -> Self {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", server.server_addr());
-        let mut initial_routes = BTreeMap::<(String, String), VecDeque<ScriptedResponse>>::new();
-        initial_routes.insert(
-            ("GET".into(), "/".into()),
-            VecDeque::from([ScriptedResponse {
-                status: 200,
-                body: r#"{"version":{"number":"9.1.0"}}"#.into(),
-            }]),
-        );
-        let routes = Arc::new(Mutex::new(initial_routes));
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let scripted = routes.clone();
-        let captured = requests.clone();
-        let stopping = stop.clone();
-        let thread = thread::spawn(move || {
-            while !stopping.load(Ordering::Relaxed) {
-                let Some(mut request) = server.recv_timeout(Duration::from_millis(50)).unwrap()
-                else {
-                    continue;
-                };
-                let mut body = String::new();
-                request.as_reader().read_to_string(&mut body).unwrap();
-                let method = request.method().as_str().to_owned();
-                let path = request.url().to_owned();
-                captured.lock().unwrap().push(CapturedRequest {
-                    method: method.clone(),
-                    path: path.clone(),
-                    body,
-                });
-                let response = {
-                    let mut routes = scripted.lock().unwrap();
-                    let queue = routes
-                        .get_mut(&(method, path))
-                        .expect("unexpected scripted API request");
-                    if queue.len() > 1 {
-                        queue.pop_front().unwrap()
-                    } else {
-                        queue.front().unwrap().clone()
-                    }
-                };
-                request
-                    .respond(
-                        Response::from_string(response.body)
-                            .with_status_code(response.status)
-                            .with_header(
-                                Header::from_bytes("content-type", "application/json").unwrap(),
-                            ),
-                    )
-                    .unwrap();
-            }
-        });
-        Self {
-            url,
-            routes,
-            requests,
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    fn respond(&self, method: &str, path: &str, status: u16, body: &str) {
-        self.routes
-            .lock()
-            .unwrap()
-            .entry((method.into(), path.into()))
-            .or_default()
-            .push_back(ScriptedResponse {
-                status,
-                body: body.into(),
-            });
-    }
-}
-
-impl Drop for ScriptedApi {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread.take().unwrap().join().unwrap();
-    }
-}
-
-struct FakeEnrichApi {
-    url: String,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl FakeEnrichApi {
-    fn start() -> Self {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", server.server_addr());
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
-        let thread = thread::spawn(move || {
-            while !stopping.load(Ordering::Relaxed) {
-                let Some(request) = server.recv_timeout(Duration::from_millis(50)).unwrap() else {
-                    continue;
-                };
-                let body = r#"{
-  "policies": [
-    {
-      "config": {
-        "match": {
-          "name": "users",
-          "indices": ["users"],
-          "match_field": "email",
-          "enrich_fields": ["full_name"],
-          "elasticsearch_version": "9.1.0"
-        }
-      }
-    },
-    {
-      "config": {
-        "geo_match": {
-          "name": "places",
-          "indices": ["places"],
-          "match_field": "location",
-          "enrich_fields": ["region"],
-          "elasticsearch_version": "9.1.0"
-        }
-      }
-    }
-  ]
-}"#;
-                let response_body = if request.url() == "/" {
-                    r#"{"version":{"number":"9.1.0"}}"#
-                } else {
-                    body
-                };
-                let response = Response::from_string(response_body)
-                    .with_header(Header::from_bytes("content-type", "application/json").unwrap());
-                request.respond(response).unwrap();
-            }
-        });
-        Self {
-            url,
-            stop,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for FakeEnrichApi {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread.take().unwrap().join().unwrap();
-    }
-}
+#[path = "cli_elasticsearch/api.rs"]
+mod api;
+use api::{FakeEnrichApi, ScriptedApi};
 
 fn project() -> TempDir {
     project_at("http://127.0.0.1:1")
@@ -204,6 +33,10 @@ fn project_at(url: &str) -> TempDir {
         &project,
         &["init", "--layout", "single", "--environment", "test"],
     );
+    // Exercise projects created before the storage setting existed.
+    let config = project.path().join(".taku/project.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(config, text.replace("resource_format: toon\n", "")).unwrap();
     run(&project, &["install", "elasticsearch"]);
     run(
         &project,
@@ -233,154 +66,52 @@ fn output(project: &TempDir, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-struct UpsertExercise<'a> {
-    resource_type: &'a str,
-    id: &'a str,
-    list_path: &'a str,
-    read_path: &'a str,
-    put_path: &'a str,
-    delete_path: &'a str,
-    list_response: &'a str,
-    read_response: &'a str,
-    desired: Value,
-    expected_wire: Value,
-}
-
-fn assert_upsert_lifecycle(exercise: UpsertExercise<'_>) {
-    let api = ScriptedApi::start();
-    api.respond("GET", exercise.list_path, 200, exercise.list_response);
-    api.respond("GET", exercise.read_path, 200, exercise.read_response);
-    api.respond("PUT", exercise.put_path, 200, r#"{"acknowledged":true}"#);
-    api.respond(
-        "DELETE",
-        exercise.delete_path,
-        200,
-        r#"{"acknowledged":true}"#,
-    );
-    let project = project_at(&api.url);
-    run(
-        &project,
-        &["add", "es", exercise.resource_type, exercise.id],
-    );
-    run(
-        &project,
-        &["fetch", "es", exercise.resource_type, exercise.id],
-    );
-    let resource = std::fs::read_dir(project.path().join("es").join(exercise.resource_type))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    std::fs::write(
-        &resource,
-        serde_json::to_string_pretty(&exercise.desired).unwrap(),
-    )
-    .unwrap();
-    run(
-        &project,
-        &[
-            "push",
-            "es",
-            exercise.resource_type,
-            exercise.id,
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-    run(
-        &project,
-        &["fetch", "es", exercise.resource_type, exercise.id],
-    );
-    run(
-        &project,
-        &["remove", "es", exercise.resource_type, exercise.id],
-    );
-    run(
-        &project,
-        &[
-            "push",
-            "es",
-            exercise.resource_type,
-            exercise.id,
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-
-    let requests = api.requests.lock().unwrap();
-    let put = requests
-        .iter()
-        .find(|request| request.method == "PUT")
-        .unwrap();
-    assert_eq!(put.path, exercise.put_path);
-    assert_eq!(
-        serde_json::from_str::<Value>(&put.body).unwrap(),
-        exercise.expected_wire
-    );
-    assert!(
-        requests
-            .iter()
-            .any(|request| { request.method == "DELETE" && request.path == exercise.delete_path })
-    );
+#[path = "cli_elasticsearch/upsert.rs"]
+mod upsert;
+use upsert::*;
+fn assert_catalog(kind: &str, file: &str, body: &str, id: &str) {
+    let project = project();
+    let directory = project.path().join("es").join(kind);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(file), body).unwrap();
+    assert_eq!(run(&project, &["validate"])["result"]["valid"], true);
+    assert_eq!(run(&project, &["list", "es", kind])["result"][0]["id"], id);
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_snapshot_repositories() {
-    let project = project();
-    let directory = project.path().join("es/snapshot_repositories");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("backups.json"),
+    assert_catalog(
+        "snapshot_repositories",
+        "backups.json",
         r#"{
   "id": "backups",
   "type": "fs",
   "settings": { "location": "backups" }
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "snapshot_repositories"]);
-    assert_eq!(listed["result"][0]["id"], "backups");
+        "backups",
+    );
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_legacy_index_templates() {
-    let project = project();
-    let directory = project.path().join("es/legacy_index_templates");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("legacy-logs.json"),
+    assert_catalog(
+        "legacy_index_templates",
+        "legacy-logs.json",
         r#"{
   "id": "legacy-logs",
   "index_patterns": ["legacy-logs-*"],
   "order": 10,
   "settings": { "number_of_shards": 1 }
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "legacy_index_templates"]);
-    assert_eq!(listed["result"][0]["id"], "legacy-logs");
+        "legacy-logs",
+    );
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_security_role_mappings() {
-    let project = project();
-    let directory = project.path().join("es/role_mappings");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("admins.json"),
+    assert_catalog(
+        "role_mappings",
+        "admins.json",
         r#"{
   "id": "admins",
   "enabled": true,
@@ -388,23 +119,15 @@ fn embedded_elasticsearch_catalog_recognizes_security_role_mappings() {
   "rules": { "field": { "groups": "cn=admins,dc=example,dc=com" } },
   "metadata": {}
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "role_mappings"]);
-    assert_eq!(listed["result"][0]["id"], "admins");
+        "admins",
+    );
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_snapshot_lifecycle_policies() {
-    let project = project();
-    let directory = project.path().join("es/slm_policies");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("daily.json"),
+    assert_catalog(
+        "slm_policies",
+        "daily.json",
         r#"{
   "id": "daily",
   "policy": {
@@ -415,23 +138,15 @@ fn embedded_elasticsearch_catalog_recognizes_snapshot_lifecycle_policies() {
     "retention": { "expire_after": "30d", "min_count": 1 }
   }
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "slm_policies"]);
-    assert_eq!(listed["result"][0]["id"], "daily");
+        "daily",
+    );
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_ccr_auto_follow_patterns() {
-    let project = project();
-    let directory = project.path().join("es/ccr_auto_follow_patterns");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("logs.json"),
+    assert_catalog(
+        "ccr_auto_follow_patterns",
+        "logs.json",
         r#"{
   "name": "logs",
   "pattern": {
@@ -439,36 +154,22 @@ fn embedded_elasticsearch_catalog_recognizes_ccr_auto_follow_patterns() {
     "leader_index_patterns": ["logs-*"]
   }
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "ccr_auto_follow_patterns"]);
-    assert_eq!(listed["result"][0]["id"], "logs");
+        "logs",
+    );
 }
 
 #[test]
 fn embedded_elasticsearch_catalog_recognizes_target_scoped_cluster_settings() {
-    let project = project();
-    let directory = project.path().join("es/cluster_settings");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("cluster-settings.json"),
+    assert_catalog(
+        "cluster_settings",
+        "cluster-settings.json",
         r#"{
   "id": "cluster-settings",
   "persistent": { "cluster.max_shards_per_node": "1000" },
   "transient": {}
 }"#,
-    )
-    .unwrap();
-
-    let validated = run(&project, &["validate"]);
-
-    assert_eq!(validated["result"]["valid"], true);
-    let listed = run(&project, &["list", "es", "cluster_settings"]);
-    assert_eq!(listed["result"][0]["id"], "cluster-settings");
+        "cluster-settings",
+    );
 }
 
 #[test]
@@ -502,256 +203,8 @@ fn enrich_policy_types_round_trip_from_dynamic_response_keys() {
     assert!(!resource.contains("elasticsearch_version"));
 }
 
-#[test]
-fn component_templates_are_flat_canonical_resources_and_put_the_direct_api_body() {
-    let response = r#"{
-  "component_templates": [{
-    "name": "logs",
-    "component_template": {
-      "version": 1,
-      "created_date_millis": 100,
-      "modified_date_millis": 200,
-      "_meta": {"description": "Logs"},
-      "template": {"settings": {"number_of_shards": 1}}
-    }
-  }]
-}"#;
-    let api = ScriptedApi::start();
-    api.respond("GET", "/_component_template", 200, response);
-    api.respond("GET", "/_component_template/logs", 200, response);
-    api.respond(
-        "PUT",
-        "/_component_template/logs",
-        200,
-        r#"{"acknowledged":true}"#,
-    );
-    let project = project_at(&api.url);
-    let directory = project.path().join("es/component_templates");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join(".resource.yaml"),
-        "schema_version: 1\nmetadata: { track: true }\n",
-    )
-    .unwrap();
-
-    run(&project, &["add", "es", "component_templates", "logs"]);
-    run(&project, &["fetch", "es", "component_templates", "logs"]);
-    let resource = std::fs::read_dir(&directory)
-        .unwrap()
-        .filter_map(Result::ok)
-        .find(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-        .unwrap()
-        .path();
-    let mut canonical: Value =
-        serde_json::from_str(&std::fs::read_to_string(&resource).unwrap()).unwrap();
-    assert_eq!(canonical["_taku"]["id"], "logs");
-    assert!(canonical.get("name").is_none());
-    assert_eq!(canonical["created_date_millis"], 100);
-    assert!(canonical.get("component_template").is_none());
-    canonical["version"] = json!(2);
-    canonical["template"]["settings"]["number_of_shards"] = json!(2);
-    std::fs::write(&resource, serde_json::to_string_pretty(&canonical).unwrap()).unwrap();
-
-    run(
-        &project,
-        &[
-            "push",
-            "es",
-            "component_templates",
-            "logs",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-
-    let requests = api.requests.lock().unwrap();
-    let put = requests
-        .iter()
-        .find(|request| request.method == "PUT")
-        .unwrap();
-    assert_eq!(put.path, "/_component_template/logs");
-    assert_eq!(
-        serde_json::from_str::<Value>(&put.body).unwrap(),
-        json!({
-            "version": 2,
-            "_meta": {"description": "Logs"},
-            "template": {"settings": {"number_of_shards": 2}}
-        })
-    );
-}
-
-fn install_wrapped_component_template_definition(
-    project: &TempDir,
-) -> (std::path::PathBuf, String) {
-    let definition_path = project
-        .path()
-        .join(".taku/applications/elasticsearch/version-9.yaml");
-    let normalized = std::fs::read_to_string(&definition_path).unwrap();
-    let mut definition: serde_yaml::Value = serde_yaml::from_str(&normalized).unwrap();
-    let component = &mut definition["resource_types"]["component_templates"][0];
-    component["metadata"] = serde_yaml::to_value(json!({
-        "fields": [
-            "/component_template/created_date_millis",
-            "/component_template/modified_date_millis"
-        ]
-    }))
-    .unwrap();
-    component["operations"]["read"]["response"] = serde_yaml::Value::Null;
-    component["operations"]["list"]["response"] =
-        serde_yaml::to_value(json!({"collection": "list"})).unwrap();
-    std::fs::write(
-        &definition_path,
-        serde_yaml::to_string(&definition).unwrap(),
-    )
-    .unwrap();
-    (definition_path, normalized)
-}
-
-#[test]
-fn response_mapping_change_requires_fetch_and_pull_before_rewriting_wrapped_resources() {
-    let response = r#"{
-  "component_templates": [{
-    "name": "logs",
-    "component_template": {
-      "version": 1,
-      "created_date_millis": 100,
-      "modified_date_millis": 200,
-      "template": {"settings": {"number_of_shards": 1}}
-    }
-  }]
-}"#;
-    let api = ScriptedApi::start();
-    api.respond("GET", "/_component_template", 200, response);
-    api.respond("GET", "/_component_template/logs", 200, response);
-    let project = project_at(&api.url);
-    let (definition_path, normalized) = install_wrapped_component_template_definition(&project);
-    let directory = project.path().join("es/component_templates");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join(".resource.yaml"),
-        "schema_version: 1\nmetadata: { track: true }\n",
-    )
-    .unwrap();
-
-    run(&project, &["add", "es", "component_templates", "logs"]);
-    run(&project, &["fetch", "es", "component_templates", "logs"]);
-    let resource = std::fs::read_dir(&directory)
-        .unwrap()
-        .filter_map(Result::ok)
-        .find(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-        .unwrap()
-        .path();
-    let wrapped: Value =
-        serde_json::from_str(&std::fs::read_to_string(&resource).unwrap()).unwrap();
-    assert_eq!(wrapped["name"], "logs");
-    assert_eq!(wrapped["component_template"]["created_date_millis"], 100);
-    assert!(wrapped.get("component_template").is_some());
-
-    std::fs::write(&definition_path, normalized).unwrap();
-    let blocked = output(
-        &project,
-        &[
-            "push",
-            "es",
-            "component_templates",
-            "logs",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-    assert!(!blocked.status.success());
-    assert!(
-        String::from_utf8_lossy(&blocked.stderr).contains("structurally invalid")
-            || String::from_utf8_lossy(&blocked.stderr).contains("different Resource Type")
-    );
-    assert!(
-        api.requests
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|request| request.method != "PUT")
-    );
-
-    run(&project, &["fetch", "es", "component_templates", "logs"]);
-    let still_blocked = output(
-        &project,
-        &[
-            "push",
-            "es",
-            "component_templates",
-            "logs",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-    assert!(!still_blocked.status.success());
-    assert!(String::from_utf8_lossy(&still_blocked.stderr).contains("requires Pull"));
-
-    run(
-        &project,
-        &["pull", "--yes", "es", "component_templates", "logs"],
-    );
-    let normalized: Value =
-        serde_json::from_str(&std::fs::read_to_string(&resource).unwrap()).unwrap();
-    assert_eq!(normalized["_taku"]["id"], "logs");
-    assert!(normalized.get("name").is_none());
-    assert_eq!(normalized["version"], 1);
-    assert_eq!(normalized["created_date_millis"], 100);
-    assert!(normalized.get("component_template").is_none());
-}
-
-#[test]
-fn response_mapping_change_conflicts_with_a_locally_modified_wrapped_resource() {
-    let response = r#"{
-  "component_templates": [{
-    "name": "logs",
-    "component_template": {
-      "version": 1,
-      "template": {"settings": {"number_of_shards": 1}}
-    }
-  }]
-}"#;
-    let api = ScriptedApi::start();
-    api.respond("GET", "/_component_template", 200, response);
-    api.respond("GET", "/_component_template/logs", 200, response);
-    let project = project_at(&api.url);
-    let (definition_path, normalized) = install_wrapped_component_template_definition(&project);
-    run(&project, &["add", "es", "component_templates", "logs"]);
-    run(&project, &["fetch", "es", "component_templates", "logs"]);
-    let resource = std::fs::read_dir(project.path().join("es/component_templates"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let mut wrapped: Value =
-        serde_json::from_str(&std::fs::read_to_string(&resource).unwrap()).unwrap();
-    wrapped["component_template"]["template"]["settings"]["number_of_shards"] = json!(2);
-    std::fs::write(&resource, serde_json::to_string_pretty(&wrapped).unwrap()).unwrap();
-
-    std::fs::write(&definition_path, normalized).unwrap();
-    run(&project, &["fetch", "es", "component_templates", "logs"]);
-    let pulled = output(
-        &project,
-        &["pull", "--yes", "es", "component_templates", "logs"],
-    );
-    assert_eq!(pulled.status.code(), Some(4));
-    let pulled: Value = serde_json::from_slice(&pulled.stdout).unwrap();
-    assert_eq!(pulled["result"][0]["outcome"], "pull_conflict");
-    let retained: Value =
-        serde_json::from_str(&std::fs::read_to_string(&resource).unwrap()).unwrap();
-    assert_eq!(
-        retained["component_template"]["template"]["settings"]["number_of_shards"],
-        2
-    );
-}
-
+#[path = "cli_elasticsearch/templates.rs"]
+mod templates;
 #[test]
 fn snapshot_repositories_use_normalized_put_and_delete_operations() {
     let api = ScriptedApi::start();
@@ -1049,105 +502,5 @@ fn cluster_settings_use_a_target_scoped_update_operation() {
     );
 }
 
-#[test]
-fn enrich_policies_create_from_canonical_type_and_delete_by_name() {
-    let api = ScriptedApi::start();
-    for _ in 0..2 {
-        api.respond("GET", "/_enrich/policy/users", 404, r#"{"policies":[]}"#);
-    }
-    let remote = r#"{
-  "policies": [{
-    "config": {
-      "match": {
-        "name": "users",
-        "indices": ["users"],
-        "match_field": "email",
-        "enrich_fields": ["full_name"],
-        "elasticsearch_version": "9.1.0"
-      }
-    }
-  }]
-}"#;
-    api.respond("GET", "/_enrich/policy/users", 200, remote);
-    api.respond("GET", "/_enrich/policy/users", 200, remote);
-    api.respond(
-        "PUT",
-        "/_enrich/policy/users",
-        200,
-        r#"{"acknowledged":true}"#,
-    );
-    api.respond(
-        "DELETE",
-        "/_enrich/policy/users",
-        200,
-        r#"{"acknowledged":true}"#,
-    );
-    let project = project_at(&api.url);
-    let directory = project.path().join("es/enrich_policies");
-    std::fs::create_dir_all(&directory).unwrap();
-    std::fs::write(
-        directory.join("users.json"),
-        serde_json::to_string_pretty(&json!({
-            "policy_type": "match",
-            "policy": {
-                "name": "users",
-                "indices": ["users"],
-                "match_field": "email",
-                "enrich_fields": ["full_name"]
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    run(&project, &["fetch", "es", "enrich_policies", "users"]);
-    run(
-        &project,
-        &[
-            "push",
-            "es",
-            "enrich_policies",
-            "users",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-    run(&project, &["fetch", "es", "enrich_policies", "users"]);
-    run(&project, &["remove", "es", "enrich_policies", "users"]);
-    run(
-        &project,
-        &[
-            "push",
-            "es",
-            "enrich_policies",
-            "users",
-            "--uncommitted",
-            "allow",
-            "--untracked",
-            "allow",
-        ],
-    );
-
-    let requests = api.requests.lock().unwrap();
-    let put = requests
-        .iter()
-        .find(|request| request.method == "PUT")
-        .unwrap();
-    assert_eq!(put.path, "/_enrich/policy/users");
-    assert_eq!(
-        serde_json::from_str::<Value>(&put.body).unwrap(),
-        json!({
-            "match": {
-                "indices": ["users"],
-                "match_field": "email",
-                "enrich_fields": ["full_name"]
-            }
-        })
-    );
-    assert!(
-        requests.iter().any(|request| {
-            request.method == "DELETE" && request.path == "/_enrich/policy/users"
-        })
-    );
-}
+#[path = "cli_elasticsearch/enrich.rs"]
+mod enrich;

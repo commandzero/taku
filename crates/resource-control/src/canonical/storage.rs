@@ -7,8 +7,10 @@ pub fn parse_resource(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("failed to read Resource {}", path.display()))?;
     match path.extension().and_then(|e| e.to_str()) {
+        Some("toon") => crate::toon::decode(&text)
+            .with_context(|| format!("invalid TOON Resource {}", path.display())),
         Some("yaml" | "yml") => serde_yaml::from_str(&text).context("invalid YAML Resource"),
-        _ => json5::from_str(&normalize_triple_quotes(&text))
+        _ => crate::extended_json::decode(&text)
             .with_context(|| format!("invalid JSON Resource {}", path.display())),
     }
 }
@@ -21,7 +23,9 @@ fn write_resource_with_embedded_yaml(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let text = if matches!(
+    let text = if path.extension().is_some_and(|ext| ext == "toon") {
+        crate::toon::encode(value).with_context(|| format!("cannot encode {}", path.display()))?
+    } else if matches!(
         path.extension().and_then(|extension| extension.to_str()),
         Some("yaml" | "yml")
     ) {
@@ -129,29 +133,9 @@ pub(crate) fn remove_canonical_resource(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn normalize_triple_quotes(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("\"\"\"") {
-        output.push_str(&rest[..start]);
-        let after = &rest[start + 3..];
-        if let Some(end) = after.find("\"\"\"") {
-            output.push_str(&serde_json::to_string(&after[..end]).unwrap());
-            rest = &after[end + 3..];
-        } else {
-            output.push_str(&rest[start..]);
-            return output;
-        }
-    }
-    output.push_str(rest);
-    output
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        normalize_triple_quotes, parse_resource, render_json5, write_resource_with_embedded_yaml,
-    };
+    use super::{parse_resource, render_json5, write_resource_with_embedded_yaml};
     use serde_json::{Value, json};
 
     #[test]
@@ -217,7 +201,7 @@ mod tests {
             text.contains("\"yaml\": \"\"\"# retained comment\nname: User Diagnostic ID Fetcher")
         );
         assert!(!text.contains("\\nname: User Diagnostic ID Fetcher"));
-        let parsed: Value = json5::from_str(&normalize_triple_quotes(&text)).unwrap();
+        let parsed: Value = crate::extended_json::decode(&text).unwrap();
         assert_eq!(parsed, value);
     }
 
@@ -228,7 +212,7 @@ mod tests {
         let text = render_json5(&value, "", 0, &["/yaml".to_owned()]);
 
         assert!(!text.contains("\"yaml\": \"\"\""));
-        let parsed: Value = json5::from_str(&normalize_triple_quotes(&text)).unwrap();
+        let parsed: Value = crate::extended_json::decode(&text).unwrap();
         assert_eq!(parsed, value);
     }
 

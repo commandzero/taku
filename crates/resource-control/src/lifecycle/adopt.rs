@@ -110,7 +110,11 @@ fn store_resource(
     let filename = if rt.filesystem.is_some() {
         safe_filename(&display)
     } else {
-        format!("{}.json", safe_filename(&display))
+        let extension = match project.resource_format {
+            crate::ResourceFormat::Toon => "toon",
+            crate::ResourceFormat::Json => "json",
+        };
+        format!("{}.{extension}", safe_filename(&display))
     };
     let path = resource_path(&directory, &item.value, rt, &filename)?;
     if path.exists() {

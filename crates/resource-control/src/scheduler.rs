@@ -1,6 +1,7 @@
 mod execute;
 mod git_state;
 mod journal;
+pub(crate) use journal::check_migration;
 mod prepare;
 mod storage;
 

@@ -161,7 +161,7 @@ fn should_walk_directory(resource_type: &ResourceType, metadata: &fs::Metadata) 
 pub(super) fn has_resource_extension(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|extension| extension.to_str()),
-        Some("json" | "json5" | "yaml" | "yml")
+        Some("toon" | "json" | "json5" | "yaml" | "yml")
     )
 }
 

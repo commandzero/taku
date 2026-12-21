@@ -72,9 +72,25 @@ pub struct ApplicationSourceConfig {
     pub location: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ResourceFormat {
+    #[default]
+    Json,
+    Toon,
+}
+
+impl ResourceFormat {
+    fn is_json(&self) -> bool {
+        matches!(self, Self::Json)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    #[serde(default, skip_serializing_if = "ResourceFormat::is_json")]
+    pub resource_format: ResourceFormat,
     pub schema_version: u32,
     pub layout: RepositoryLayout,
     pub environments: BTreeMap<String, EnvironmentConfig>,

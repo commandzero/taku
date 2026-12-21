@@ -31,6 +31,21 @@ struct JournalState {
     in_flight: BTreeSet<String>,
 }
 
+pub(crate) fn check_migration(root: &Path, environment: &str) -> Result<()> {
+    let path = root
+        .join(".taku/journals")
+        .join(environment)
+        .join("push.yaml");
+    crate::canonical::reject_symlink_components(root, &path)?;
+    if let Some(state) = JournalState::load(&path)? {
+        state.check_in_flight()?;
+        if state.completed.len() < state.total {
+            bail!("incomplete Push Journal in {environment}");
+        }
+    }
+    Ok(())
+}
+
 impl JournalFile {
     pub(super) fn open(root: &Path, environment: &str, new_plan: bool) -> Result<Self> {
         let journals = root.join(".taku/journals");

@@ -166,14 +166,14 @@ fn parse_values(bytes: &[u8], format: Option<PayloadFormat>) -> Result<Vec<Value
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty())
         {
-            let value =
-                json5::from_str(line).map_err(|error| safe_parse_error(&error, Some(index + 1)))?;
+            let value = crate::extended_json::decode(line)
+                .map_err(|error| safe_parse_error(&error, Some(index + 1)))?;
             values.push(value);
         }
         Ok(values)
     } else {
         Ok(vec![
-            json5::from_str(text).map_err(|error| safe_parse_error(&error, None))?,
+            crate::extended_json::decode(text).map_err(|error| safe_parse_error(&error, None))?,
         ])
     }
 }
@@ -338,6 +338,16 @@ pub(super) fn reconcile_identity(
 mod tests {
     use super::{PayloadFormat, parse_values, safe_parse_error};
     use serde_json::json;
+
+    #[test]
+    fn console_input_respects_physical_records() {
+        let body = br####"{/*ignored*/script:"""// keep
+x"""}"####;
+        assert_eq!(parse_values(body, None).unwrap()[0]["script"], "// keep\nx");
+        let error = parse_values(body, Some(PayloadFormat::Ndjson)).unwrap_err();
+        assert!(error.to_string().contains("NDJSON line 1"));
+        assert!(!error.to_string().contains("keep"));
+    }
 
     #[test]
     fn resource_responses_preserve_integer_boundaries() {

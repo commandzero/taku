@@ -74,7 +74,7 @@ pub fn execute_version_endpoint(
     let bytes = response
         .bytes()
         .map_err(|_| anyhow::anyhow!("Version Endpoint response failed"))?;
-    json5::from_str(
+    crate::extended_json::decode(
         std::str::from_utf8(&bytes)
             .map_err(|_| anyhow::anyhow!("Version Endpoint response is not UTF-8"))?,
     )

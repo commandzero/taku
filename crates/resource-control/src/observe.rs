@@ -129,7 +129,10 @@ pub fn binding(
     resource_type: &str,
 ) -> Result<String> {
     let mut digest = Sha256::new();
-    digest.update(serde_yaml::to_string(project)?);
+    // Storage format does not change the remote binding. Keep legacy hashes stable.
+    let mut binding_project = project.clone();
+    binding_project.resource_format = crate::ResourceFormat::Json;
+    digest.update(serde_yaml::to_string(&binding_project)?);
     digest.update(environment);
     digest.update(target);
     digest.update(serde_yaml::to_string(app)?);

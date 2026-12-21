@@ -40,3 +40,10 @@ Proposed interface is `taku migrate --to toon` for preview and `taku migrate --t
 ## Risks / Trade-offs
 
 Tabular changes may touch headers and multiline strings become escaped. Retain current projection choices and measure representative diffs before rollout. Older clients may overlook TOON files, so document the minimum reader version and require teams to upgrade readers before conversion. For rollback after success, restore the pre-conversion project snapshot including local edits and path bindings before using an older client.
+
+## Implementation verification
+
+- The tq-toon 0.3.0 trial compiled on Rust 1.89 but enabled arbitrary-precision serde_json numbers throughout the workspace. Numeric YAML catalog fields then decoded as maps. The selected toon-format 0.7.0 library disables CLI features. Its strict decoder needs a precheck for oversized bare integers that can otherwise become strings.
+- The shared decoder checks integer literals before JSON5 conversion. Strict serde_json fails the compatibility corpus on comments, identifier keys, single quotes and hexadecimal values. Keep json5 1.3.3 for the remaining grammar until a compatible replacement passes the same corpus. This change does not apply PR #69.
+- The routes fixture renders in four TOON lines versus thirteen pretty JSON lines. A flag edit changes one row. The transport fixture suite runs both tracked and untracked Canonical Resources through TOON before outbound assertions.
+- Conversion uses same-filesystem hard links for exclusive publication. It retains originals in a local recovery directory until all changes are published. Status compares the same observed values across conversion. The live harness selects JSON explicitly for its existing JSON path assertions.

@@ -3,8 +3,11 @@
 mod application;
 mod canonical;
 mod completion;
+mod extended_json;
 mod hints;
 mod lifecycle;
+mod migration;
+pub use migration::{MigrationReport, migrate_to_toon};
 mod model;
 mod observe;
 mod project;
@@ -13,6 +16,7 @@ mod provider;
 mod reconcile;
 mod resolution;
 mod scheduler;
+mod toon;
 mod transport;
 
 pub use application::{

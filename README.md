@@ -70,7 +70,33 @@ Tracked Taku metadata lives under `.taku/`:
 └── baselines/<environment>/<target>.yaml
 ```
 
-Context, Application Source cache, Observed State, and Push Journals are ignored. In a Single layout, non-namespaced Resources normally use `target/type/name.json`; in a Multi layout they normally use `environment/target/type/name.json`. Resource Types that opt into namespacing add an explicit Namespace segment, including a literal `default` directory. A Resource Type may instead configure a Filesystem Projection, making one Resource a directory tree such as `target/namespace/skills/skill-id/SKILL.md`. The stable Resource ID remains in the merged Resource Object and is never inferred from the filesystem path. Namespace lifecycle is managed by an ordinary non-namespaced Resource Type defined by the Application, such as Kibana `spaces`.
+Context, Application Source cache, Observed State, and Push Journals are ignored. In a Single layout, non-namespaced Resources normally use `target/type/name.toon`; in a Multi layout they normally use `environment/target/type/name.toon`. Resource Types that opt into namespacing add an explicit Namespace segment, including a literal `default` directory. A Resource Type may instead configure a Filesystem Projection, making one Resource a directory tree such as `target/namespace/skills/skill-id/SKILL.md`. The stable Resource ID remains in the merged Resource Object and is never inferred from the filesystem path. Namespace lifecycle is managed by an ordinary non-namespaced Resource Type defined by the Application, such as Kibana `spaces`.
+
+### Resource files and conversion
+
+New projects set `resource_format: toon` in `.taku/project.yaml`. Projects without the setting keep their JSON default. Set it to `json` to create new JSON files. Taku reads `.toon`, `.json`, `.json5`, `.yaml` and `.yml` together. Pull retains the current extension. Two files with the same Resource identity conflict.
+
+TOON stores a uniform array as a header and a row per item. A one-cell edit changes one row. Inserting an item also updates the count. For example, this four-line file takes thirteen lines in pretty JSON with two-space indentation.
+
+```toon
+id: routes
+rules[2]{enabled,name}:
+  true,audit
+  false,metrics
+```
+
+API requests still use JSON or NDJSON. JSON-family inputs can include comments, trailing commas, single quotes, hexadecimal integers and triple-double-quoted strings. NDJSON still requires one record per physical line. Multiline scripts and embedded YAML use escaped newlines in TOON. Comments inside strings survive. Formatting and comments outside values are discarded.
+
+Before converting, upgrade every reader to a build that supports `taku migrate`, stop other writers and back up the project including local edits and ignored state. Older clients can overlook TOON files. Run from the project root.
+
+```sh
+taku migrate --to toon
+taku migrate --to toon --apply
+```
+
+Preview lists paths and warnings. Apply converts single-file Resources in every Environment and changes the project default. Both work offline. Projections and deletion markers stay in place. Apply requires a filesystem supporting hard links within the worktree. Conversion stops for occupied paths, unfinished Push recovery or values that cannot round-trip exactly, including floats that would change type. Review the Git diff before committing.
+
+After interruption, keep `.taku/cache/toon-migration` intact and repeat the apply command to restore originals before retrying. If a file changed during recovery, preserve the edits separately and reconcile with your backup. Restore the whole pre-conversion snapshot before returning to an older client.
 
 ### Directory hints and Resource metadata
 

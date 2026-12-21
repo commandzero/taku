@@ -176,6 +176,34 @@ pub(crate) fn validate_target_tree(
     validate_tree_entries(root, &target_root, &target_root, resource_types)
 }
 
+fn common_definition<'a>(
+    application: &'a crate::ApplicationDefinition,
+    name: &str,
+) -> Option<&'a crate::ResourceType> {
+    let mut definitions = application.catalogs.values().map(|catalog| {
+        let definitions = catalog.resource_types.get(name)?;
+        if definitions.len() != 1 {
+            return None;
+        }
+        let definition = &definitions[0];
+        if definition
+            .version
+            .as_deref()
+            .is_some_and(|constraint| constraint != catalog.application.version)
+        {
+            return None;
+        }
+        Some(definition)
+    });
+    let first = definitions.next().flatten()?;
+    if !definitions.all(|definition| {
+        definition.is_some_and(|definition| definition.namespaced == first.namespaced)
+    }) {
+        return None;
+    }
+    Some(first)
+}
+
 pub(crate) fn validate_application_tree(
     root: &Path,
     project: &crate::Project,
@@ -202,29 +230,9 @@ pub(crate) fn validate_application_tree(
         bail!("Application has no Major Version Catalogs");
     };
     for name in first_catalog.resource_types.keys() {
-        let mut definitions = application.catalogs.values().map(|catalog| {
-            let definitions = catalog.resource_types.get(name)?;
-            if definitions.len() != 1 {
-                return None;
-            }
-            let definition = &definitions[0];
-            if definition
-                .version
-                .as_deref()
-                .is_some_and(|constraint| constraint != catalog.application.version)
-            {
-                return None;
-            }
-            Some(definition)
-        });
-        let Some(first) = definitions.next().flatten() else {
+        let Some(first) = common_definition(application, name) else {
             continue;
         };
-        if !definitions.all(|definition| {
-            definition.is_some_and(|definition| definition.namespaced == first.namespaced)
-        }) {
-            continue;
-        }
         let mut candidate = first.clone();
         if let Some(additions) = target_config.sensitive_fields.get(name) {
             candidate.sensitive_fields.extend(additions.iter().cloned());
@@ -340,6 +348,35 @@ pub(crate) fn validate_resolved_tracking(
     Ok(())
 }
 
+fn hint_location(
+    relative: &Path,
+    types: &std::collections::BTreeMap<String, crate::ResourceType>,
+) -> Result<HintKind> {
+    let parts = relative
+        .iter()
+        .map(|p| p.to_string_lossy())
+        .collect::<Vec<_>>();
+    let (name, namespaced) = match parts.as_slice() {
+        [hint] if hint == TARGET_HINT_NAME => return Ok(HintKind::Target),
+        [name, hint] if hint == RESOURCE_HINT_NAME => (name, false),
+        [_, name, hint] if hint == RESOURCE_HINT_NAME => (name, true),
+        _ => bail!(
+            "reserved hint has invalid placement: {}",
+            relative.display()
+        ),
+    };
+    let Some(ty) = types.get(name.as_ref()) else {
+        bail!("Resource Type {name} is unavailable but has a Directory Hint");
+    };
+    if ty.namespaced != namespaced {
+        bail!(
+            "reserved hint has invalid placement: {}",
+            relative.display()
+        );
+    }
+    Ok(HintKind::ResourceType)
+}
+
 fn validate_tree_entries(
     root: &Path,
     target_root: &Path,
@@ -356,64 +393,13 @@ fn validate_tree_entries(
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name == TARGET_HINT_NAME || name == RESOURCE_HINT_NAME {
-            if !metadata.is_file() {
-                bail!("hint is not a regular file: {}", path.display());
-            }
-            let relative = path.strip_prefix(target_root)?;
-            let components = relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            if name == RESOURCE_HINT_NAME {
-                let hinted_type = match components.as_slice() {
-                    [type_name, hint] if hint == RESOURCE_HINT_NAME => Some(type_name),
-                    [_, type_name, hint] if hint == RESOURCE_HINT_NAME => Some(type_name),
-                    _ => None,
-                };
-                if let Some(type_name) = hinted_type
-                    && !resource_types.contains_key(type_name)
-                {
-                    bail!("Resource Type {type_name} is unavailable but has a Directory Hint");
-                }
-            }
-            let valid = if name == TARGET_HINT_NAME {
-                components == [TARGET_HINT_NAME]
-            } else {
-                match components.as_slice() {
-                    [type_name, hint]
-                        if hint == RESOURCE_HINT_NAME
-                            && resource_types
-                                .get(type_name)
-                                .is_some_and(|resource_type| !resource_type.namespaced) =>
-                    {
-                        true
-                    }
-                    [namespace, type_name, hint]
-                        if hint == RESOURCE_HINT_NAME
-                            && !namespace.is_empty()
-                            && namespace != "."
-                            && namespace != ".."
-                            && resource_types
-                                .get(type_name)
-                                .is_some_and(|resource_type| resource_type.namespaced) =>
-                    {
-                        true
-                    }
-                    _ => false,
-                }
-            };
-            if !valid {
-                bail!("reserved hint has invalid placement: {}", path.display());
-            }
-            read_hint(
-                root,
-                &path,
-                if name == TARGET_HINT_NAME {
-                    HintKind::Target
-                } else {
-                    HintKind::ResourceType
-                },
-            )?;
+            anyhow::ensure!(
+                metadata.is_file(),
+                "hint is not a regular file: {}",
+                path.display()
+            );
+            let kind = hint_location(path.strip_prefix(target_root)?, resource_types)?;
+            read_hint(root, &path, kind)?;
         } else if metadata.is_dir() {
             validate_tree_entries(root, target_root, &path, resource_types)?;
         }
@@ -457,6 +443,7 @@ mod tests {
 
     fn project(layout: RepositoryLayout) -> Project {
         Project {
+            resource_format: Default::default(),
             schema_version: 1,
             layout,
             environments: BTreeMap::from([("dev".into(), EnvironmentConfig::default())]),
