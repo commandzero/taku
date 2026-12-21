@@ -19,12 +19,21 @@ fn pipelines(_: &str) -> Value {
 }
 
 fn configure_display(project: &TempDir, resource_type: &str, policy: Value) {
+    configure_type(project, resource_type, |rt| {
+        rt["display_name"] = serde_yaml::to_value(policy).unwrap();
+    });
+}
+
+fn configure_type(
+    project: &TempDir,
+    resource_type: &str,
+    edit: impl FnOnce(&mut serde_yaml::Value),
+) {
     let path = project
         .path()
         .join(".taku/applications/elasticsearch/version-9.yaml");
     let mut catalog: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
-    catalog["resource_types"][resource_type][0]["display_name"] =
-        serde_yaml::to_value(policy).unwrap();
+    edit(&mut catalog["resource_types"][resource_type][0]);
     fs::write(path, serde_yaml::to_string(&catalog).unwrap()).unwrap();
 }
 
@@ -183,4 +192,57 @@ fn concurrent_adds_cannot_overwrite_the_same_sanitized_path() {
     let listed = run(&project, &["list", "es", "ilm_policies"]);
     assert_eq!(listed["result"][0]["id"], "logs-prod");
     assert_eq!(listed["result"][1]["id"], "logs.prod");
+}
+
+#[test]
+fn pending_deletions_reserve_their_id_and_filename_stem() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    let dir = project.path().join("es/ilm_policies");
+    for command in ["add", "fetch", "remove"] {
+        run(&project, &[command, "es", "ilm_policies", "logs.prod"]);
+    }
+    let original = dir.join("logs-prod.delete.yaml");
+    let previous = fs::read(&original).unwrap();
+    let add = output(&project, &["add", "es", "ilm_policies", "logs.prod"]);
+    assert!(!add.status.success());
+    assert!(String::from_utf8_lossy(&add.stderr).contains("pending Deletion Marker"));
+    for command in ["add", "fetch", "remove"] {
+        run(&project, &[command, "es", "ilm_policies", "logs-prod"]);
+    }
+    assert_eq!(fs::read(original).unwrap(), previous);
+    assert!(dir.join("logs-prod-123a5261.delete.yaml").is_file());
+}
+
+#[test]
+fn a_projected_resource_cannot_be_readopted_under_a_new_name_while_marked_for_deletion() {
+    let api = Api::start(|_| json!({"p": {"id": "p", "name": "original", "content": "notes"}}));
+    let project = project_at(&api.url);
+    configure_type(&project, "ingest_pipelines", |rt| {
+        rt["filesystem"] = serde_yaml::from_str(
+            r#"split: frontmatter_markdown
+merge: frontmatter_markdown
+frontmatter_markdown:
+  document: NOTES.md
+  body_pointer: /content
+  referenced_files:
+    pointer: /files
+    path_pointer: /relativePath
+    name_pointer: /name
+    content_pointer: /content
+    extension: md"#,
+        )
+        .unwrap();
+    });
+    let dir = project.path().join("es/ingest_pipelines");
+    let add = ["add", "es", "ingest_pipelines", "p"];
+    run(&project, &add);
+    fs::rename(dir.join("original-p"), dir.join("renamed")).unwrap();
+    run(&project, &["fetch", "es", "ingest_pipelines"]);
+    run(&project, &["remove", "es", "ingest_pipelines", "p"]);
+    assert!(dir.join("renamed.delete.yaml").is_file());
+    let rejected = output(&project, &add);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("pending Deletion Marker"));
+    assert!(!dir.join("original-p").exists());
 }

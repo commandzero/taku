@@ -146,10 +146,14 @@ fn accepts_resource_path(
     path: &Path,
     metadata: &fs::Metadata,
 ) -> bool {
+    // A projected Resource directory becomes a regular file when marked for deletion.
+    if metadata.is_file() && is_deletion_marker(path) {
+        return true;
+    }
     if resource_type.filesystem.is_some() {
         return metadata.is_dir();
     }
-    metadata.is_file() && (is_deletion_marker(path) || has_resource_extension(path))
+    metadata.is_file() && has_resource_extension(path)
 }
 
 fn should_walk_directory(resource_type: &ResourceType, metadata: &fs::Metadata) -> bool {

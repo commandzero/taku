@@ -3,6 +3,7 @@ use crate::canonical::{
     resource_directory_in_namespace, resource_path, safe_filename, short_id,
     write_canonical_resource,
 };
+use crate::lifecycle::deletion_markers;
 use crate::observe::{RemoteDiscovery, RemoteEntry, hash};
 use crate::{DisplayNameStrategy, ResourceType};
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +16,12 @@ pub(super) fn store_resources(
     items: &[RemoteEntry],
     selection: &Selection,
 ) -> Result<()> {
+    if let Some((_, marker)) = deletion_markers(&discovery.root, selection)?.first() {
+        bail!(
+            "Resource {} already has a pending Deletion Marker",
+            marker.id
+        );
+    }
     let mut names = BTreeSet::new();
     let mut destinations = Vec::with_capacity(items.len());
     for item in items {
@@ -148,6 +155,12 @@ fn reserve_paths(root: &Path, destinations: &mut [Destination<'_>]) -> Result<()
 
 fn reserve(root: &Path, path: &Path, reserved: &mut BTreeSet<OsString>) -> Result<bool> {
     reject_symlink_components(root, path)?;
+    // Remove derives a marker from this same stem, regardless of the file format.
+    let marker = path.with_extension("delete.yaml");
+    reject_symlink_components(root, &marker)?;
+    if marker.try_exists()? {
+        return Ok(false);
+    }
     let projected = path.extension().is_none();
     if path.try_exists()? {
         ensure!(
