@@ -169,3 +169,18 @@ fn duplicate_unique_names_are_rejected_before_writes_even_after_a_manual_rename(
     assert!(String::from_utf8_lossy(&next.stderr).contains("Display Name collision"));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
 }
+
+#[test]
+fn concurrent_adds_cannot_overwrite_the_same_sanitized_path() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    std::thread::scope(|scope| {
+        for id in ["logs-prod", "logs.prod"] {
+            let project = &project;
+            scope.spawn(move || run(project, &["add", "es", "ilm_policies", id]));
+        }
+    });
+    let listed = run(&project, &["list", "es", "ilm_policies"]);
+    assert_eq!(listed["result"][0]["id"], "logs-prod");
+    assert_eq!(listed["result"][1]["id"], "logs.prod");
+}

@@ -16,6 +16,8 @@ pub fn add_remote(
     if selection.ids.is_empty() {
         bail!("Add requires at least one exact Resource ID");
     }
+    // Serialize inventory checks and filename reservations with other local adopters.
+    let _lock = crate::project::lock_project(&crate::git_root(root)?)?;
     let discovery = discover_remote(root, selection, provider)?;
     discovery.persist_baselines()?;
     let items = remote_query(&discovery, selection, true)?;
