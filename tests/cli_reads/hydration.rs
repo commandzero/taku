@@ -117,6 +117,29 @@ fn single_id_add_and_fetch_keep_the_exact_read() {
 }
 
 #[test]
+fn add_reuses_only_collections_with_multiple_selected_ids() {
+    let api = Api::start(|path| match path {
+        LIST => json!({"a": {}, "b": {}}),
+        "/_ilm/policy" => json!({"a": {"policy": {}}, "other": {"policy": {}}}),
+        "/_ilm/policy/a" => json!({"a": {"policy": {"phases": {}}}}),
+        _ => json!({}),
+    });
+    let project = project_at(&api.url);
+    let selection = resource_control::Selection {
+        targets: vec!["es".into()],
+        types: vec!["ingest_pipelines".into(), "ilm_policies".into()],
+        ids: vec!["a".into(), "b".into()],
+        ..Default::default()
+    };
+    let added =
+        resource_control::add_remote(project.path(), &selection, &Default::default()).unwrap();
+    assert_eq!(added.len(), 3);
+    assert_eq!(api.paths(), ["/", "/_ilm/policy", LIST, "/_ilm/policy/a"]);
+    let policy = load(&project, "es/ilm_policies/a.json");
+    assert_eq!(policy["policy"]["phases"], json!({}));
+}
+
+#[test]
 fn each_type_uses_its_own_list_when_managed_ids_overlap() {
     let api = Api::start(|path| match path {
         LIST => json!({"a":{"processors":[]}, "b":{"processors":[]}}),
