@@ -2,7 +2,9 @@ mod discovery;
 mod fetch;
 mod query;
 
+pub(crate) use discovery::{RemoteDiscovery, discover_remote};
 pub use fetch::fetch;
+pub(crate) use query::remote_query;
 pub use query::{remote_list, remote_list_read_only, remote_resource_types_read_only};
 
 use crate::SCHEMA_VERSION;

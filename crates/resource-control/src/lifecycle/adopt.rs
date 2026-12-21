@@ -1,14 +1,11 @@
 use super::LifecycleResult;
-use crate::application::load_installed;
 use crate::canonical::{
     Selection, resource_directory_in_namespace, resource_path, safe_filename,
     write_canonical_resource,
 };
-use crate::observe::{RemoteEntry, remote_list};
-use crate::provider::resolve_auth;
-use crate::resolution::discover;
+use crate::observe::{RemoteDiscovery, RemoteEntry, discover_remote, remote_query};
 use crate::transport::{OperationInput, RemoteResult, execute_retry_safe};
-use crate::{Project, ResourceType, git_root, load_project};
+use crate::{Project, ResourceType};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,12 +18,12 @@ pub fn add_remote(
     if selection.ids.is_empty() {
         bail!("Add requires at least one exact Resource ID");
     }
-    let root = git_root(root)?;
-    let project = load_project(&root)?;
-    let remote = remote_list(&root, selection, false, provider)?;
+    let discovery = discover_remote(root, selection, provider)?;
+    discovery.persist_baselines()?;
+    let remote = remote_query(&discovery, selection, true)?;
     let mut out = Vec::new();
-    for item in remote.into_iter().filter(|item| !item.tracked) {
-        out.push(adopt(&root, &project, item, provider)?);
+    for item in remote {
+        out.push(adopt(&discovery, item)?);
     }
     for id in &selection.ids {
         if !out.iter().any(|r| &r.id == id) {
@@ -36,17 +33,12 @@ pub fn add_remote(
     Ok(out)
 }
 
-fn adopt(
-    root: &Path,
-    project: &Project,
-    mut item: RemoteEntry,
-    provider: &BTreeMap<String, String>,
-) -> Result<LifecycleResult> {
+fn adopt(discovery: &RemoteDiscovery, mut item: RemoteEntry) -> Result<LifecycleResult> {
+    let root = &discovery.root;
+    let project = &discovery.project;
     let target = &project.environments[&item.environment].targets[&item.target];
-    let app = load_installed(root, &target.application)?;
-    let auth = resolve_auth(root, project, &item.environment, target, provider)?;
-    let discovered = discover(&app, target, &auth)?;
-    let rt = &discovered.resource_types[&item.resource_type];
+    let session = &discovery.sessions[&item.target];
+    let rt = &discovery.resolved[&item.target].resource_types[&item.resource_type];
     let metadata_track = crate::hints::resolve(
         root,
         project,
@@ -59,7 +51,7 @@ fn adopt(
     if let Some(read) = &rt.operations.read {
         let response = execute_retry_safe(
             target,
-            &app,
+            &session.app,
             rt,
             read,
             OperationInput {
@@ -69,7 +61,7 @@ fn adopt(
                 metadata_track,
                 ..Default::default()
             },
-            &auth,
+            &session.auth,
         )?;
         item.value = hydrated_resource(response, &item.id)?;
     }

@@ -3,12 +3,11 @@ use super::{
     FetchResult, Observation, ObservationFile, binding, cache_path, hash,
     is_transformation_conflict, load_observation, save_observation,
 };
-use crate::application::load_installed;
 use crate::canonical::{
     InventoryEntry, Selection, canonical_bytes, list_inventory_with_resolved, pointer_string,
 };
 use crate::lifecycle::{DeletionMarker, deletion_markers};
-use crate::provider::{SecretFields, resolve_auth};
+use crate::provider::SecretFields;
 use crate::resolution::ResolvedApplication;
 use crate::transport::{
     INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute_retry_safe, remove_pointer,
@@ -41,17 +40,17 @@ pub fn fetch(
     selection: &Selection,
     cli_provider: &BTreeMap<String, String>,
 ) -> Result<Vec<FetchResult>> {
-    let mut discovery = discover_remote(root, selection, cli_provider)?;
+    let discovery = discover_remote(root, selection, cli_provider)?;
     let inventory =
         list_inventory_with_resolved(&discovery.root, selection, Some(&discovery.resolved))?;
     discovery.persist_baselines()?;
     let mut cache = FetchCache::default();
     let mut reports = Vec::new();
     for item in &inventory {
-        reports.push(cache.observe(&mut discovery, Input::Resource(item), cli_provider)?);
+        reports.push(cache.observe(&discovery, Input::Resource(item))?);
     }
     for (path, marker) in deletion_markers(&discovery.root, selection)? {
-        reports.push(cache.observe(&mut discovery, Input::Marker(&path, &marker), cli_provider)?);
+        reports.push(cache.observe(&discovery, Input::Marker(&path, &marker))?);
     }
     cache.save()?;
     reports.sort_by(|a, b| {
@@ -151,17 +150,9 @@ struct ObservationGroup {
 }
 
 impl FetchCache {
-    fn observe(
-        &mut self,
-        discovery: &mut RemoteDiscovery,
-        input: Input<'_>,
-        cli_provider: &BTreeMap<String, String>,
-    ) -> Result<FetchResult> {
+    fn observe(&mut self, discovery: &RemoteDiscovery, input: Input<'_>) -> Result<FetchResult> {
         let identity = input.identity();
-        let target =
-            &discovery.project.environments[&discovery.environment].targets[identity.target];
-        let app = load_installed(&discovery.root, &target.application)?;
-        discovery.resolved_target(identity.target, &app, cli_provider)?;
+        let app = &discovery.sessions[identity.target].app;
         let hints = crate::hints::resolve(
             &discovery.root,
             &discovery.project,
@@ -171,7 +162,7 @@ impl FetchCache {
             identity.resource_type,
         )?;
         let hint_binding = hash(&hints.binding_material(&discovery.root)?);
-        let read = RemoteRead::for_input(discovery, &input, &app, cli_provider)?;
+        let read = RemoteRead::for_input(discovery, &input)?;
         let remote = match read.execute(&input, hints.track) {
             Ok(remote) => remote,
             Err(error) if is_transformation_conflict(&error) => {
@@ -180,7 +171,7 @@ impl FetchCache {
             Err(error) => return Err(error),
         };
         let (mut value, outcome) = read_outcome(remote, identity.id)?;
-        let group = self.group(discovery, &identity, &app)?;
+        let group = self.group(discovery, &identity, app)?;
         let previous = group.file.resources.get(identity.id);
         let requires_pull = requires_pull_after_configuration_change(
             previous,
@@ -307,16 +298,11 @@ struct RemoteRead<'a> {
     app: &'a ApplicationDefinition,
     resource_type: &'a ResourceType,
     operation: &'a Operation,
-    auth: SecretFields,
+    auth: &'a SecretFields,
 }
 
 impl<'a> RemoteRead<'a> {
-    fn for_input(
-        discovery: &'a RemoteDiscovery,
-        input: &Input<'_>,
-        app: &'a ApplicationDefinition,
-        cli_provider: &BTreeMap<String, String>,
-    ) -> Result<Self> {
+    fn for_input(discovery: &'a RemoteDiscovery, input: &Input<'_>) -> Result<Self> {
         let identity = input.identity();
         let target =
             &discovery.project.environments[&discovery.environment].targets[identity.target];
@@ -327,19 +313,13 @@ impl<'a> RemoteRead<'a> {
             .read
             .as_ref()
             .context(input.read_error())?;
-        let auth = resolve_auth(
-            &discovery.root,
-            &discovery.project,
-            &discovery.environment,
-            target,
-            cli_provider,
-        )?;
+        let session = &discovery.sessions[identity.target];
         Ok(Self {
             target,
-            app,
+            app: &session.app,
             resource_type,
             operation,
-            auth,
+            auth: &session.auth,
         })
     }
 
@@ -361,7 +341,7 @@ impl<'a> RemoteRead<'a> {
                 metadata_track,
                 ..OperationInput::default()
             },
-            &self.auth,
+            self.auth,
         )
     }
 }

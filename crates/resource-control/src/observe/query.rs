@@ -65,12 +65,7 @@ impl<'a> ListQuery<'a> {
         if persist_baselines {
             discovery.persist_baselines()?;
         }
-        remote_query(
-            &discovery,
-            self.selection,
-            self.untracked_only,
-            self.cli_provider,
-        )
+        remote_query(&discovery, self.selection, self.untracked_only)
     }
 }
 
@@ -111,11 +106,10 @@ pub fn remote_resource_types_read_only(
 
 type LocalIds = BTreeSet<(String, Option<String>, String, String)>;
 
-fn remote_query(
+pub(crate) fn remote_query(
     discovery: &RemoteDiscovery,
     selection: &Selection,
     untracked_only: bool,
-    cli_provider: &BTreeMap<String, String>,
 ) -> Result<Vec<RemoteEntry>> {
     let local_ids =
         list_inventory_with_resolved(&discovery.root, selection, Some(&discovery.resolved))?
@@ -133,7 +127,7 @@ fn remote_query(
                 local_ids: &local_ids,
                 untracked_only,
             };
-            query.collect(cli_provider, &mut out)?;
+            query.collect(&mut out)?;
         }
     }
     out.sort_by(|a, b| {
@@ -157,19 +151,8 @@ struct TargetQuery<'a> {
 }
 
 impl TargetQuery<'_> {
-    fn collect(
-        &self,
-        cli_provider: &BTreeMap<String, String>,
-        out: &mut Vec<RemoteEntry>,
-    ) -> Result<()> {
-        let app = load_installed(&self.discovery.root, &self.target.application)?;
-        let auth = resolve_auth(
-            &self.discovery.root,
-            &self.discovery.project,
-            &self.discovery.environment,
-            self.target,
-            cli_provider,
-        )?;
+    fn collect(&self, out: &mut Vec<RemoteEntry>) -> Result<()> {
+        let session = &self.discovery.sessions[self.name];
         let resolved = &self.discovery.resolved[self.name];
         for (name, resource_type) in resolved.resource_types.iter().filter(|(name, _)| {
             self.selection.types.is_empty() || self.selection.types.contains(name)
@@ -177,8 +160,8 @@ impl TargetQuery<'_> {
             let operation = list_operation(resource_type)?;
             let query = TypeQuery {
                 target: self,
-                app: &app,
-                auth: &auth,
+                app: &session.app,
+                auth: &session.auth,
                 name,
                 resource_type,
                 operation,

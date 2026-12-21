@@ -7,18 +7,24 @@ use crate::resolution::{
 };
 use crate::{git_root, load_project};
 use anyhow::Result;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub(super) struct RemoteDiscovery {
-    pub(super) root: PathBuf,
-    pub(super) project: crate::Project,
-    pub(super) environment: String,
-    pub(super) resolved: BTreeMap<String, ResolvedApplication>,
-    pub(super) missing_baselines: Vec<(PathBuf, crate::TargetBaseline)>,
+pub(crate) struct Session {
+    pub(crate) app: crate::ApplicationDefinition,
+    pub(crate) auth: crate::provider::SecretFields,
 }
 
-pub(super) fn discover_remote(
+pub(crate) struct RemoteDiscovery {
+    pub(crate) sessions: BTreeMap<String, Session>,
+    pub(crate) root: PathBuf,
+    pub(crate) project: crate::Project,
+    pub(crate) environment: String,
+    pub(crate) resolved: BTreeMap<String, ResolvedApplication>,
+    missing_baselines: Vec<(PathBuf, crate::TargetBaseline)>,
+}
+
+pub(crate) fn discover_remote(
     root: &Path,
     selection: &Selection,
     cli_provider: &BTreeMap<String, String>,
@@ -27,6 +33,7 @@ pub(super) fn discover_remote(
     let project = load_project(&root)?;
     crate::hints::validate_project_placement(&root, &project)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
+    let mut sessions = BTreeMap::new();
     let mut resolved = BTreeMap::new();
     let mut missing_baselines = Vec::new();
     for (target_name, target) in &project.environments[&environment].targets {
@@ -41,9 +48,11 @@ pub(super) fn discover_remote(
         if !baseline.exists() {
             missing_baselines.push((baseline, baseline_from(&discovered)));
         }
+        sessions.insert(target_name.clone(), Session { app, auth });
         resolved.insert(target_name.clone(), discovered);
     }
     Ok(RemoteDiscovery {
+        sessions,
         root,
         project,
         environment,
@@ -53,37 +62,10 @@ pub(super) fn discover_remote(
 }
 
 impl RemoteDiscovery {
-    pub(super) fn persist_baselines(&self) -> Result<()> {
+    pub(crate) fn persist_baselines(&self) -> Result<()> {
         for (path, baseline) in &self.missing_baselines {
             save_baseline(path, baseline)?;
         }
         Ok(())
-    }
-
-    pub(super) fn resolved_target<'a>(
-        &'a mut self,
-        name: &str,
-        app: &crate::ApplicationDefinition,
-        provider: &BTreeMap<String, String>,
-    ) -> Result<&'a ResolvedApplication> {
-        let target = &self.project.environments[&self.environment].targets[name];
-        Ok(match self.resolved.entry(name.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let auth = resolve_auth(
-                    &self.root,
-                    &self.project,
-                    &self.environment,
-                    target,
-                    provider,
-                )?;
-                let discovered = discover(app, target, &auth)?;
-                let baseline = baseline_path(&self.root, &self.environment, name);
-                if !baseline.exists() {
-                    save_baseline(&baseline, &baseline_from(&discovered))?;
-                }
-                entry.insert(discovered)
-            }
-        })
     }
 }
