@@ -255,7 +255,7 @@ The built-in Kibana catalog identifies saved objects with `id: { pointer: /id, p
 
 Existing installations keep their vendored catalog until `taku update kibana`. After upgrading, change scripts that select raw saved-object IDs and run `taku fetch kb saved_objects` to rebuild observations. Old files and Deletion Markers with matching raw IDs are qualified in memory. Files keep their names. Missing or inconsistent identity fields require correction before use.
 
-Catalog authors can opt into composite IDs with two or more distinct top-level string pointers ending in the wire `id.pointer`. These require universal scope and are incompatible with map bundles. Directory placement never changes Resource identity.
+Catalog authors can opt into composite IDs with two or more distinct top-level string pointers ending in the wire `id.pointer`. These require universal scope and are incompatible with map bundles. The response body must contain all composite fields. A list entry’s `identity_pointer` or a response map key must match the raw value at `id.pointer`. Directory placement never changes Resource identity.
 
 ### Resource filenames
 

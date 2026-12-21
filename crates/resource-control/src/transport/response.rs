@@ -350,6 +350,47 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn composite_mappings_compare_wire_ids_before_qualifying_them() {
+        let rt: crate::ResourceType = serde_yaml::from_str(
+            r#"
+id: { pointer: /key, pointers: [/type, /key], scope: universal }
+display_name: {strategy: id}
+operations:
+  list:
+    method: GET
+    path: /items
+    cardinality: many
+    response: { collection: list, identity_pointer: /id, resource_pointer: /item }
+  read:
+    method: GET
+    path: /items/{id}
+    cardinality: many
+    response: { collection: map }
+"#,
+        )
+        .unwrap();
+        let item = json!({"type": "config", "key": "a:b"});
+        let expected = json!({"type": "config", "key": "a:b", "_taku": {"id": "config:a%3Ab"}});
+        let list = rt.operations.list.as_ref().unwrap();
+        let map = rt.operations.read.as_ref().unwrap();
+        let normalize = |op: &crate::Operation, body| {
+            let decoded = super::decode_response(vec![body], op)
+                .unwrap()
+                .pop()
+                .unwrap();
+            super::normalize(decoded, &rt, op, Default::default())
+        };
+        let entries = json!([{"id": "a:b", "item": item}]);
+        assert_eq!(normalize(list, entries).unwrap().unwrap(), expected);
+        assert_eq!(
+            normalize(map, json!({"a:b": item})).unwrap().unwrap(),
+            expected
+        );
+        assert!(normalize(list, json!([{"id": "other", "item": item}])).is_err());
+        assert!(normalize(map, json!({"config:a%3Ab": item})).is_err());
+    }
+
+    #[test]
     fn composite_reads_reject_mismatches_even_for_many_responses() {
         let rt: crate::ResourceType = serde_yaml::from_str(
             r#"

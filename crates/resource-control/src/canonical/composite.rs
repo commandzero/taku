@@ -56,13 +56,13 @@ impl Identity {
         if decoded.is_none() && fields.all(|pointer| value.pointer(pointer).is_none()) {
             return Ok(None);
         }
-        let composite = self.composite_id(value)?;
+        // Response envelopes carry the wire ID. Only Taku selectors use the composite.
         if let Some(decoded) = decoded
-            && decoded != composite
+            && value.pointer(&self.pointer).and_then(Value::as_str) != Some(decoded)
         {
-            bail!("response mapping disagrees with composite Resource ID");
+            bail!("response mapping disagrees with wire Resource ID");
         }
-        Ok(Some(composite))
+        self.composite_id(value).map(Some)
     }
 
     /// Accept legacy, unqualified IDs only when they match the original wire field.
