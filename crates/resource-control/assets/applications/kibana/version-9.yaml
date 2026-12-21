@@ -45,6 +45,8 @@ resource_types:
       write_intent: upsert
       dependencies: [spaces]
       transformations:
+        - kind: remove
+          pointer: /sort
         - kind: embedded_json
           pointer: /attributes/panelsJSON
         - kind: embedded_json
@@ -75,6 +77,7 @@ resource_types:
           body:
             objects: [{ id: "{id}", type: "{type}" }]
         list:
+          hydrates: true
           method: POST
           path: "/api/saved_objects/_export"
           namespace:

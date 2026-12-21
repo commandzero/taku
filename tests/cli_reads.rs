@@ -16,6 +16,10 @@ struct Api {
 
 impl Api {
     fn start(reply: impl Fn(&str) -> Value + Send + Sync + 'static) -> Self {
+        Self::with_status(move |path| (200, reply(path)))
+    }
+
+    fn with_status(reply: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static) -> Self {
         let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let url = format!("http://{}", server.server_addr());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -28,12 +32,14 @@ impl Api {
                     log.lock().unwrap().push((path.clone(), peer));
                     let reply = &reply;
                     scope.spawn(move || {
-                        let body = match path.as_str() {
-                            "/" => json!({"version":{"number":"9.4.3"}}),
+                        let (status, body) = match path.as_str() {
+                            "/" => (200, json!({"version":{"number":"9.4.3"}})),
                             _ => reply(&path),
                         };
                         request
-                            .respond(Response::from_string(body.to_string()))
+                            .respond(
+                                Response::from_string(body.to_string()).with_status_code(status),
+                            )
                             .unwrap();
                     });
                 }
@@ -137,3 +143,6 @@ mod filenames;
 
 #[path = "cli_reads/concurrency.rs"]
 mod concurrency;
+
+#[path = "cli_reads/hydration.rs"]
+mod hydration;

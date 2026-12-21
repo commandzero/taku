@@ -25,6 +25,7 @@ resource_types:
           path: /_ingest/pipeline/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_ingest/pipeline
           cardinality: many
@@ -64,6 +65,7 @@ resource_types:
           path: /_ilm/policy/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_ilm/policy
           cardinality: many
@@ -99,6 +101,7 @@ resource_types:
             identity_pointer: /name
             resource_pointer: /component_template
         list:
+          hydrates: true
           method: GET
           path: /_component_template
           cardinality: many
@@ -141,6 +144,7 @@ resource_types:
             identity_pointer: /name
             resource_pointer: /index_template
         list:
+          hydrates: true
           method: GET
           path: /_index_template
           cardinality: many
@@ -177,6 +181,7 @@ resource_types:
           path: /_security/role/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_security/role
           cardinality: many
@@ -209,6 +214,7 @@ resource_types:
           path: /_snapshot/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_snapshot
           cardinality: many
@@ -236,6 +242,7 @@ resource_types:
           path: /_template/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_template
           cardinality: many
@@ -266,6 +273,7 @@ resource_types:
           path: /_security/role_mapping/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_security/role_mapping
           cardinality: many
@@ -304,6 +312,7 @@ resource_types:
           path: /_slm/policy/{id}
           extract: /{id}
         list:
+          hydrates: true
           method: GET
           path: /_slm/policy
           cardinality: many
@@ -335,6 +344,7 @@ resource_types:
           path: /_ccr/auto_follow/{id}
           extract: /patterns/0
         list:
+          hydrates: true
           method: GET
           path: /_ccr/auto_follow
           cardinality: many
@@ -390,6 +400,7 @@ resource_types:
           extract: /policies/0
           extract_missing: not_found
         list:
+          hydrates: true
           method: GET
           path: /_enrich/policy
           cardinality: many

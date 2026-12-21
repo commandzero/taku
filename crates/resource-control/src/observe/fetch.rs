@@ -45,18 +45,22 @@ pub fn fetch(
         list_inventory_with_resolved(&discovery.root, selection, Some(&discovery.resolved))?;
     discovery.persist_baselines()?;
     let markers = deletion_markers(&discovery.root, selection)?;
+    let listed = super::query::inventory_values(&discovery, &inventory)?;
     let inputs = inventory
         .iter()
         .map(Input::Resource)
+        .zip(listed.into_iter().map(Some))
         .chain(
             markers
                 .iter()
-                .map(|(path, marker)| Input::Marker(path, marker)),
+                .map(|(path, marker)| (Input::Marker(path, marker), None)),
         )
         .collect();
-    let results = reads::collect(discovery.project.max_requests, inputs, |input, gate| {
-        Fetched::read(&discovery, input, gate)
-    })?;
+    let results = reads::collect(
+        discovery.project.max_requests,
+        inputs,
+        |(input, listed), gate| Fetched::read(&discovery, input, listed, gate),
+    )?;
     let mut cache = FetchCache::default();
     let mut reports = Vec::with_capacity(results.len());
     for result in results {
@@ -161,24 +165,40 @@ struct ObservationGroup {
 
 struct Fetched<'a> {
     input: Input<'a>,
-    hints: crate::hints::HintResolution,
+    hints: std::sync::Arc<crate::hints::HintResolution>,
     remote: Result<RemoteResult>,
 }
 
 impl<'a> Fetched<'a> {
-    fn read(discovery: &RemoteDiscovery, input: Input<'a>, gate: &reads::ReadGate) -> Result<Self> {
+    fn read(
+        discovery: &RemoteDiscovery,
+        input: Input<'a>,
+        listed: Option<super::query::Hydration>,
+        gate: &reads::ReadGate,
+    ) -> Result<Self> {
         let identity = input.identity();
-        let hints = crate::hints::resolve(
-            &discovery.root,
-            &discovery.project,
-            &discovery.environment,
-            identity.target,
-            identity.namespace,
-            identity.resource_type,
-        )?;
+        let (hints, value) = match listed {
+            Some(listed) => (listed.hints, listed.value),
+            None => (
+                std::sync::Arc::new(crate::hints::resolve(
+                    &discovery.root,
+                    &discovery.project,
+                    &discovery.environment,
+                    identity.target,
+                    identity.namespace,
+                    identity.resource_type,
+                )?),
+                None,
+            ),
+        };
         let read = RemoteRead::for_input(discovery, &input)?;
-        let _permit = gate.enter(read.operation);
-        let remote = read.execute(&input, hints.track);
+        let remote = match value {
+            Some(value) => Ok(RemoteResult::Success(vec![value])),
+            None => {
+                let _permit = gate.enter(read.operation);
+                read.execute(&input, hints.track)
+            }
+        };
         Ok(Self {
             input,
             hints,

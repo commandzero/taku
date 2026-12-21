@@ -718,3 +718,34 @@ fn partial_fetch_does_not_rebind_legacy_keys_as_composite_observations() {
     assert_eq!(cache["identity_pointers"], json!(["/type", "/id"]));
     assert!(cache["resources"].get("tag:legacy").is_none());
 }
+
+#[test]
+fn bulk_exports_omit_sort_and_match_per_object_reads() {
+    let fake = Fake::start();
+    let project = setup(&fake.url);
+    let group = ["kb", "saved_objects", "--namespace", "esdiag"];
+    let ids = ["visualization:obj-1", "config:9.4.2"];
+    run(&project, &[&["add"][..], &group, &ids].concat());
+    run(&project, &[&["fetch"][..], &group].concat());
+    let path = project
+        .path()
+        .join(".taku/cache/dev/kb/esdiag/saved_objects.yaml");
+    let cached = || {
+        let file: Value = serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file["resources"][ids[0]].clone()
+    };
+    let bulk = cached();
+    assert!(bulk["value"].get("sort").is_none());
+    assert_eq!(bulk["value"]["attributes"]["visState"], json!({"a":1}));
+    let exports = fake.bodies.lock().unwrap().clone();
+    assert_eq!(
+        exports
+            .iter()
+            .filter(|b| b.contains("\"type\":[\"*\"]"))
+            .count(),
+        2
+    );
+    assert!(!exports.iter().any(|b| b.contains("\"objects\"")));
+    run(&project, &[&["fetch"][..], &group, &ids[..1]].concat());
+    assert_eq!(bulk, cached());
+}

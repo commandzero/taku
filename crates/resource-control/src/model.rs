@@ -391,6 +391,9 @@ pub struct Operation {
     pub identity_in_body: Option<bool>,
     #[serde(default)]
     pub skip_unidentified: bool,
+    /// List entries contain the complete normalized Read representation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hydrates: bool,
     #[serde(default)]
     pub outcomes: BTreeMap<u16, Outcome>,
     #[serde(skip_serializing_if = "Option::is_none")]

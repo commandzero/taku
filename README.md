@@ -247,6 +247,10 @@ Operations run in parallel by default. Catalogs declare `concurrency: serial` on
 
 Operations target one Resource by default. Catalogs declare `cardinality: many` only for Operations that read or write a collection.
 
+Set `hydrates: true` on a Many List only when each normalized entry contains the same canonical fields and guard as Read. The default is false. The built-in Elasticsearch 9 catalog enables this on its collection endpoints. Kibana enables it for saved-object exports and removes the export-only `sort` field. Use `taku update elasticsearch kibana` to adopt the updated catalogs in a project that has both installed. See the saved-object selector migration below.
+
+Add reuses a complete List for multiple IDs. Fetch requests one collection per Target, Namespace and Resource Type when at least two managed IDs qualify. It still reads single IDs, omitted entries and Deletion Markers individually. If a bulk endpoint rejects Fetch or a response fails normalization, Fetch falls back to individual Reads. Pagination errors and duplicate selected IDs stop the operation before cache writes. For summary-only Lists, leave hydration disabled. Individual Reads share the Project's `max_requests` limit, and setting it to 1 disables parallelism.
+
 Mutation Operations use HTTP status as their response by default and ignore the body as Resource state. Declare `response: resource` when the body is the authoritative Resource, or use a response mapping object when its collection, identity, or Resource envelope must be decoded. Read and list Operations consume Resource bodies by definition.
 
 ### Composite Resource IDs
@@ -257,7 +261,7 @@ Existing installations keep their vendored catalog until `taku update kibana`. A
 
 Catalog authors can opt into composite IDs with two or more distinct top-level string pointers ending in the wire `id.pointer`. These require universal scope and are incompatible with map bundles. Directory placement never changes Resource identity.
 
-### Resource filenames
+### Resource filenames and payloads
 
 A display-name policy may define one `pointer` or an ordered `pointers` fallback list. The first pointer with a scalar value supplies the human-readable filename component; if none match, Taku falls back to the Resource ID. The `name_id` strategy appends up to the last eight characters of the Resource ID when that suffix is filename-safe, with an eight-character hash fallback for other IDs. Add reserves preferred filenames in Resource ID order. If a path is occupied, Add appends a SHA-256 prefix derived from the full Resource ID, lengthening the prefix on further collisions. Existing files keep their paths. A duplicate Display Name still fails when the catalog requires uniqueness.
 

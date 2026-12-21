@@ -1,19 +1,16 @@
+mod hydration;
 mod pagination;
+pub(super) use hydration::{Hydration, inventory_values};
 
 use super::discovery::{RemoteDiscovery, discover_remote};
 use super::{RemoteEntry, RemoteResourceType};
 use crate::application::load_installed;
 use crate::canonical::{Selection, canonical_id, display_name_value, list_inventory_with_resolved};
 use crate::project::current_environment;
-use crate::provider::{SecretFields, resolve_auth};
+use crate::provider::resolve_auth;
 use crate::resolution::discover;
-use crate::transport::{
-    INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute_retry_safe, remove_pointer,
-};
-use crate::{
-    ApplicationDefinition, Cardinality, Operation, ResourceType, TargetConfig, git_root,
-    load_project,
-};
+use crate::transport::{INTERNAL_GUARD_POINTER, remove_pointer};
+use crate::{Cardinality, Operation, ResourceType, git_root, load_project};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,12 +114,11 @@ pub(crate) fn remote_query(
             .map(|item| (item.target, item.namespace, item.resource_type, item.id))
             .collect();
     let mut out = Vec::new();
-    for (name, target) in &discovery.project.environments[&discovery.environment].targets {
+    for name in discovery.resolved.keys() {
         if selection.targets.is_empty() || selection.targets.contains(name) {
             let query = TargetQuery {
                 discovery,
                 name,
-                target,
                 selection,
                 local_ids: &local_ids,
                 untracked_only,
@@ -144,7 +140,6 @@ pub(crate) fn remote_query(
 struct TargetQuery<'a> {
     discovery: &'a RemoteDiscovery,
     name: &'a str,
-    target: &'a TargetConfig,
     selection: &'a Selection,
     local_ids: &'a LocalIds,
     untracked_only: bool,
@@ -152,19 +147,14 @@ struct TargetQuery<'a> {
 
 impl TargetQuery<'_> {
     fn collect(&self, out: &mut Vec<RemoteEntry>) -> Result<()> {
-        let session = &self.discovery.sessions[self.name];
         let resolved = &self.discovery.resolved[self.name];
         for (name, resource_type) in resolved.resource_types.iter().filter(|(name, _)| {
             self.selection.types.is_empty() || self.selection.types.contains(name)
         }) {
-            let operation = list_operation(resource_type)?;
             let query = TypeQuery {
                 target: self,
-                app: &session.app,
-                auth: &session.auth,
                 name,
                 resource_type,
-                operation,
             };
             query.collect(out)?;
         }
@@ -174,62 +164,26 @@ impl TargetQuery<'_> {
 
 struct TypeQuery<'a> {
     target: &'a TargetQuery<'a>,
-    app: &'a ApplicationDefinition,
-    auth: &'a SecretFields,
     name: &'a str,
     resource_type: &'a ResourceType,
-    operation: &'a Operation,
 }
 
 impl TypeQuery<'_> {
     fn collect(&self, out: &mut Vec<RemoteEntry>) -> Result<()> {
-        let discovery = self.target.discovery;
+        let collection = hydration::Collection {
+            discovery: self.target.discovery,
+            target: self.target.name,
+            name: self.name,
+            rt: self.resource_type,
+        };
         for namespace in self.namespaces()? {
-            let track = crate::hints::resolve(
-                &discovery.root,
-                &discovery.project,
-                &discovery.environment,
-                self.target.name,
-                namespace,
-                self.name,
-            )?
-            .track;
-            let input = OperationInput {
-                namespace,
-                metadata_track: track,
-                ..Default::default()
-            };
-            let resources =
-                pagination::read(self.operation, |operation| self.read_page(operation, input))?;
+            let resources = collection.read(namespace, collection.hints(namespace)?.track)?;
             let mut seen = BTreeSet::new();
             for value in resources {
                 out.extend(self.entry(namespace, value, &mut seen)?);
             }
         }
         Ok(())
-    }
-
-    fn read_page(
-        &self,
-        operation: &Operation,
-        input: OperationInput<'_>,
-    ) -> Result<Option<Vec<Value>>> {
-        match execute_retry_safe(
-            self.target.target,
-            self.app,
-            self.resource_type,
-            operation,
-            input,
-            self.auth,
-        )? {
-            RemoteResult::Success(values) => Ok(Some(values)),
-            RemoteResult::NotFound => Ok(None),
-            RemoteResult::Conflict => bail!("List Operation reported conflict"),
-            RemoteResult::Retryable | RemoteResult::Uncertain => {
-                bail!("List Operation failed transiently")
-            }
-            RemoteResult::Failure(message) => bail!("List Operation failed: {message}"),
-        }
     }
 
     fn namespaces(&self) -> Result<Vec<Option<&str>>> {

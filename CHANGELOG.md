@@ -32,6 +32,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Added
 
+- Reuse full List responses for multi-resource Add and Fetch in Elasticsearch and Kibana saved objects. Other catalogs can opt in with `operations.list.hydrates: true`.
 - Add a configuration-driven live API validator for Taku/resource-control workflows, using declarative suites and real Application/Resource Type Catalogs rather than application-specific harness code. Require explicit mutation opt-in and externally supplied endpoint/auth environment variables; retain projects and reports without cleanup, with 60-second HTTP/CLI timeouts and strict fixture-defined assertions. Live success and complete API compatibility are not yet established; the saved-object absence diagnostic remains a known failure.
 - Add offline catalog-driven transport fixtures with independent inbound and create/update/upsert expectations, checked with metadata tracking disabled and enabled.
 - License Taku and resource-control under Apache-2.0.
