@@ -22,6 +22,7 @@ use reqwest::Method;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub enum RemoteResult {
@@ -133,6 +134,10 @@ pub fn execute_retry_safe(
     Ok(result)
 }
 
+// Only connection state is shared. Apply all Target and provider headers per request.
+static HTTP_CLIENT: LazyLock<reqwest::Result<Client>> =
+    LazyLock::new(|| Client::builder().timeout(Duration::from_secs(30)).build());
+
 fn http_request(
     target: &TargetConfig,
     app: &ApplicationDefinition,
@@ -145,7 +150,9 @@ fn http_request(
         .map(|value| value.expose_secret().as_str())
         .unwrap_or(&target.url);
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
-    let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
+    let client = HTTP_CLIENT
+        .as_ref()
+        .map_err(|_| anyhow::anyhow!("could not initialize HTTP client"))?;
     let method = Method::from_bytes(method.as_bytes()).context("invalid configured HTTP method")?;
     let mut request = client.request(method, &url);
     for (name, value) in &app.target_profile.headers {

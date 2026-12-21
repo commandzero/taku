@@ -122,5 +122,15 @@ fn add_discovers_the_target_once_for_all_selected_ids() {
     );
 }
 
+#[test]
+fn discovery_and_list_reuse_one_http_connection() {
+    let api = Api::start(|_| json!({"a":{"processors":[]}}));
+    let project = project_at(&api.url);
+    run(&project, &["list", "--remote", "es", "ingest_pipelines"]);
+    let log = api.requests.lock().unwrap();
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[0].1, log[1].1);
+}
+
 #[path = "cli_reads/filenames.rs"]
 mod filenames;
