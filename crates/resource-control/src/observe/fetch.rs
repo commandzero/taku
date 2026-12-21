@@ -191,10 +191,10 @@ impl<'a> Fetched<'a> {
                 None,
             ),
         };
-        let read = RemoteRead::for_input(discovery, &input)?;
         let remote = match value {
             Some(value) => Ok(RemoteResult::Success(vec![value])),
             None => {
+                let read = RemoteRead::for_input(discovery, &input)?;
                 let _permit = gate.enter(read.operation);
                 read.execute(&input, hints.track)
             }

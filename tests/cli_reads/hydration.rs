@@ -47,6 +47,42 @@ fn hydration_requires_a_many_list_before_any_network_request() {
     }
 }
 
+fn write_managed_pipelines(project: &TempDir) {
+    let dir = project.path().join("es/ingest_pipelines");
+    fs::create_dir_all(&dir).unwrap();
+    for id in ["a", "b"] {
+        fs::write(dir.join(format!("{id}.json")), json!({"id":id}).to_string()).unwrap();
+    }
+}
+
+#[test]
+fn list_only_types_can_list_but_cannot_opt_into_hydration() {
+    let api = Api::start(|_| json!({"a": {}, "b": {}}));
+    let project = project_at(&api.url);
+    write_managed_pipelines(&project);
+    configure(&project, "ingest_pipelines", |rt| {
+        rt["operations"].as_mapping_mut().unwrap().remove("read");
+    });
+    let rejected = output(&project, FETCH);
+    let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(
+        diagnostic.contains("hydrates requires a Read Operation"),
+        "{diagnostic}"
+    );
+    assert!(api.paths().is_empty());
+
+    configure(&project, "ingest_pipelines", |rt| {
+        rt["operations"]["list"]
+            .as_mapping_mut()
+            .unwrap()
+            .remove("hydrates");
+    });
+    let listed = run(&project, &["list", "--remote", "es", "ingest_pipelines"]);
+    assert_eq!(listed["result"][0]["id"], "a");
+    assert_eq!(api.paths(), ["/", LIST]);
+}
+
 #[test]
 fn bulk_add_and_fetch_apply_tracking_sanitization_and_guards_only_to_selected_resources() {
     let api = Api::start(|_| {
@@ -235,11 +271,7 @@ fn fetch_falls_back_when_only_individual_reads_are_permitted() {
         _ => (200, json!({"a": {}, "b": {}})),
     });
     let project = project_at(&api.url);
-    let dir = project.path().join("es/ingest_pipelines");
-    fs::create_dir_all(&dir).unwrap();
-    for id in ["a", "b"] {
-        fs::write(dir.join(format!("{id}.json")), json!({"id":id}).to_string()).unwrap();
-    }
+    write_managed_pipelines(&project);
     run(&project, FETCH);
     assert_eq!(observations(&project).as_object().unwrap().len(), 2);
     let mut paths = api.paths();

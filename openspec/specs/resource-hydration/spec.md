@@ -6,7 +6,7 @@ Defines when Add and Fetch can reuse complete List responses and how individual 
 ## Requirements
 
 ### Requirement: List hydration is explicit
-Only a Many List Operation MAY opt into hydration with `hydrates: true`. The flag defaults to false. An opted-in List SHALL provide entries equivalent to Read after normalization, including metadata, Sensitive Field exclusions and guard values. Add SHALL reuse opted-in List values for multiple selected Resources. Fetch SHALL group managed Resources by Target, Namespace and Resource Type and use at most one paginated List traversal per eligible group.
+Only a Many List with a fallback Read MAY set `hydrates: true` (default false). Normalized entries SHALL match Read, including metadata, Sensitive Field exclusions and guards. Add SHALL reuse an opted-in List only for two or more selected Resources in the same Target, Namespace and Resource Type. Fetch SHALL group managed Resources by Target, Namespace and Resource Type and use at most one paginated List traversal per eligible group.
 
 #### Scenario: Complete results
 - **WHEN** multiple managed Resources occur in a hydrating List
@@ -16,6 +16,11 @@ Only a Many List Operation MAY opt into hydration with `hydrates: true`. The fla
 #### Scenario: Ineligible operation
 - **WHEN** a Read or a single-result List enables hydration
 - **THEN** catalog validation rejects the definition
+
+#### Scenario: List without a fallback Read
+- **WHEN** a Resource Type has a Many List and no Read Operation
+- **THEN** catalog validation rejects `hydrates: true` before any network request
+- **AND** remote listing remains available when hydration is disabled
 
 #### Scenario: Summary collection
 - **WHEN** a List omits the flag and the Resource Type has a Read
