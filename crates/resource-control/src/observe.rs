@@ -62,6 +62,8 @@ pub struct ObservationFile {
     pub catalog_version: String,
     #[serde(default)]
     pub definitions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_pointers: Option<Vec<String>>,
     pub resources: BTreeMap<String, Observation>,
 }
 

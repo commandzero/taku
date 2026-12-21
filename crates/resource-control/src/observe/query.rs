@@ -277,8 +277,10 @@ impl TypeQuery<'_> {
         if self.target.untracked_only && tracked {
             return Ok(None);
         }
-        let name = display_name_value(&value, &self.resource_type.display_name)
-            .unwrap_or_else(|| id.clone());
+        let name =
+            display_name_value(&value, &self.resource_type.display_name).unwrap_or_else(|| {
+                crate::canonical::display_id(&value, self.resource_type, &id).to_owned()
+            });
         Ok(Some(RemoteEntry {
             environment: self.target.discovery.environment.clone(),
             target: key.0,

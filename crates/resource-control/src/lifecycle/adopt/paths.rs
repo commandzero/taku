@@ -42,7 +42,7 @@ pub(super) fn store_resources(
 }
 
 fn display_name(item: &RemoteEntry, rt: &ResourceType) -> String {
-    let id = item.id.as_str();
+    let id = crate::canonical::display_id(&item.value, rt, &item.id);
     let name = display_name_value(&item.value, &rt.display_name).unwrap_or_else(|| id.to_owned());
     match rt.display_name.strategy {
         DisplayNameStrategy::Id => item.id.clone(),

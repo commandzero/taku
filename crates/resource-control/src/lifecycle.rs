@@ -6,11 +6,11 @@ pub use adopt::add_remote;
 pub use deletion::{DeletionMarker, deletion_markers};
 pub use promotion::{PromotionResult, promote_projects};
 
-use crate::canonical::{Selection, list_inventory, remove_canonical_resource};
-use crate::observe::{cache_path, load_observation};
+use crate::canonical::{InventoryEntry, Selection, list_inventory, remove_canonical_resource};
+use crate::observe::{binding, cache_path, load_observation};
 use crate::project::current_environment;
 use crate::{SCHEMA_VERSION, git_root, load_project};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use deletion::MarkerScan;
 use serde::Serialize;
 use std::fs;
@@ -33,23 +33,12 @@ pub fn remove(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let inventory = list_inventory(&root, selection)?;
+    let guards = inventory
+        .iter()
+        .map(|item| deletion_guard(&root, &project, item))
+        .collect::<Result<Vec<_>>>()?;
     let mut out = Vec::new();
-    for item in inventory {
-        let observation = load_observation(&cache_path(
-            &root,
-            &environment,
-            &item.target,
-            item.namespace.as_deref(),
-            &item.resource_type,
-        ))?;
-        let observed = observation
-            .resources
-            .get(&item.id)
-            .context("Deletion Marker requires Observed State; run `taku fetch`")?;
-        let guard = observed
-            .guard
-            .clone()
-            .context("Deletion Marker requires a present observed identity guard")?;
+    for (item, guard) in inventory.into_iter().zip(guards) {
         let source = root.join(&item.path);
         let marker_path = source.with_extension("delete.yaml");
         let marker = DeletionMarker {
@@ -83,6 +72,40 @@ pub fn remove(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>
         });
     }
     Ok(out)
+}
+
+fn deletion_guard(root: &Path, project: &crate::Project, item: &InventoryEntry) -> Result<String> {
+    let target = &project.environments[&item.environment].targets[&item.target];
+    let app = crate::application::load_installed(root, &target.application)?;
+    let namespace = item.namespace.as_deref();
+    let observation = load_observation(&cache_path(
+        root,
+        &item.environment,
+        &item.target,
+        namespace,
+        &item.resource_type,
+    ))?;
+    let expected = binding(
+        root,
+        project,
+        &item.environment,
+        &item.target,
+        &app,
+        namespace,
+        &item.resource_type,
+    )?;
+    ensure!(
+        observation.binding == expected,
+        "Observed State is structurally invalid; run `taku fetch`"
+    );
+    let observed = observation
+        .resources
+        .get(&item.id)
+        .context("Deletion Marker requires Observed State; run `taku fetch`")?;
+    observed
+        .guard
+        .clone()
+        .context("Deletion Marker requires a present observed identity guard")
 }
 
 pub fn forget(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>> {

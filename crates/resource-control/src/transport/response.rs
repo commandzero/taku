@@ -1,6 +1,6 @@
 use super::{INTERNAL_CURSOR_POINTER, INTERNAL_GUARD_POINTER, OperationInput, RemoteResult};
 use super::{inbound, insert_pointer};
-use crate::canonical::{TAKU_ID_POINTER, canonical_id, pointer_string, sort_value};
+use crate::canonical::{TAKU_ID_POINTER, pointer_string, sort_value};
 use crate::{Cardinality, Operation, Outcome, Pagination, PayloadFormat, ResourceType};
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::StatusCode;
@@ -60,7 +60,8 @@ fn map_success(
             .and_then(|value| pointer_string(value, next_pointer)),
         _ => None,
     };
-    let Some(values) = extract_values(values, operation, input.id)? else {
+    let Some(values) = extract_values(values, operation, input.wire_input(resource_type)?.id)?
+    else {
         return handle_missing_extraction(operation);
     };
     let mut normalized = Vec::new();
@@ -115,31 +116,40 @@ fn normalize(
         .as_deref()
         .and_then(|pointer| pointer_string(&value, pointer));
     let mut value = inbound(&value, resource_type, input.metadata_track)?;
-    let id = requested_identity(operation, input);
-    let identity = reconcile_identity(
+    let identity = response_identity(
         &mut value,
-        &resource_type.id.pointer,
+        &resource_type.id,
+        input.id.filter(|_| {
+            operation.cardinality == Cardinality::One || resource_type.id.pointers.is_some()
+        }),
         decoded.identity.as_deref(),
-        id,
     )?;
-    if canonical_id(&value, resource_type).is_none() {
+    if identity.is_none() {
         return if operation.skip_unidentified {
             Ok(None)
         } else {
             bail!("remote Resource has no configured ID")
         };
     }
-    debug_assert!(identity.is_some());
     if let Some(guard) = guard {
         insert_pointer(&mut value, INTERNAL_GUARD_POINTER, Value::String(guard))?;
     }
     Ok(Some(sort_value(&value)))
 }
 
-fn requested_identity<'a>(operation: &Operation, input: OperationInput<'a>) -> Option<&'a str> {
-    input
-        .id
-        .filter(|_| operation.cardinality == Cardinality::One)
+fn response_identity(
+    value: &mut Value,
+    identity: &crate::Identity,
+    requested: Option<&str>,
+    decoded: Option<&str>,
+) -> Result<Option<String>> {
+    if identity.pointers.is_none() {
+        return reconcile_identity(value, &identity.pointer, decoded, requested);
+    }
+    let Some(composite) = identity.response_composite_id(value, decoded)? else {
+        return Ok(None);
+    };
+    reconcile_identity(value, &identity.pointer, Some(&composite), requested)
 }
 
 fn conventional_outcome(status: StatusCode) -> Outcome {
@@ -338,6 +348,39 @@ pub(super) fn reconcile_identity(
 mod tests {
     use super::{PayloadFormat, parse_values, safe_parse_error};
     use serde_json::json;
+
+    #[test]
+    fn composite_reads_reject_mismatches_even_for_many_responses() {
+        let rt: crate::ResourceType = serde_yaml::from_str(
+            r#"
+id: { pointer: /id, pointers: [/type, /id], scope: universal }
+display_name: {strategy: id}
+operations:
+  read: { method: POST, path: /export, cardinality: many, skip_unidentified: true }
+"#,
+        )
+        .unwrap();
+        let op = rt.operations.read.as_ref().unwrap();
+        let input = super::OperationInput {
+            id: Some("config:9.4.2"),
+            ..Default::default()
+        };
+        let normalize = |value| {
+            super::normalize(
+                super::DecodedResponse {
+                    value,
+                    identity: None,
+                },
+                &rt,
+                op,
+                input,
+            )
+        };
+        assert_eq!(normalize(json!({"exportedCount":1})).unwrap(), None);
+        assert!(normalize(json!({"type":"config-global","id":"9.4.2"})).is_err());
+        assert!(normalize(json!({"type":"config","id":"9.4.2","_taku":{"id":"other"}})).is_err());
+        assert!(normalize(json!({"type":"config"})).is_err());
+    }
 
     #[test]
     fn resource_responses_preserve_integer_boundaries() {

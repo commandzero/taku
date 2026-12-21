@@ -249,6 +249,16 @@ Operations target one Resource by default. Catalogs declare `cardinality: many` 
 
 Mutation Operations use HTTP status as their response by default and ignore the body as Resource state. Declare `response: resource` when the body is the authoritative Resource, or use a response mapping object when its collection, identity, or Resource envelope must be decoded. Read and list Operations consume Resource bodies by definition.
 
+### Composite Resource IDs
+
+The built-in Kibana catalog identifies saved objects with `id: { pointer: /id, pointers: [/type, /id], scope: universal }`. Use the exact IDs returned by `taku list --remote kb saved_objects --namespace default`, for example `taku add kb saved_objects --namespace default config:9.4.2 config-global:9.4.2`. Each component is percent-encoded before joining with a colon. The API still receives the original `type` and `id`.
+
+Existing installations keep their vendored catalog until `taku update kibana`. After upgrading, change scripts that select raw saved-object IDs and run `taku fetch kb saved_objects` to rebuild observations. Old files and Deletion Markers with matching raw IDs are qualified in memory. Files keep their names. Missing or inconsistent identity fields require correction before use.
+
+Catalog authors can opt into composite IDs with two or more distinct top-level string pointers ending in the wire `id.pointer`. These require universal scope and are incompatible with map bundles. Directory placement never changes Resource identity.
+
+### Resource filenames
+
 A display-name policy may define one `pointer` or an ordered `pointers` fallback list. The first pointer with a scalar value supplies the human-readable filename component; if none match, Taku falls back to the Resource ID. The `name_id` strategy appends up to the last eight characters of the Resource ID when that suffix is filename-safe, with an eight-character hash fallback for other IDs. Add reserves preferred filenames in Resource ID order. If a path is occupied, Add appends a SHA-256 prefix derived from the full Resource ID, lengthening the prefix on further collisions. Existing files keep their paths. A duplicate Display Name still fails when the catalog requires uniqueness.
 
 Filesystem Projection is separate from operation encoding. `split` converts one Resource Object into its canonical file tree; `merge` reconstructs it. A Many response must declare `response.collection` as `list` or `map`; `identity_pointer` captures an ID from a list entry, while an ID-keyed map supplies identity from its keys. `resource_pointer` then selects the Resource body inside each entry. This replaces structural guessing and keeps response collection wrappers out of the Canonical Representation.

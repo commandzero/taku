@@ -45,6 +45,28 @@ pub struct OperationInput<'a> {
     pub metadata_track: bool,
 }
 impl<'a> OperationInput<'a> {
+    fn wire_input(self, resource_type: &ResourceType) -> Result<Self> {
+        let Some(id) = self.id else { return Ok(self) };
+        let identity = &resource_type.id;
+        if identity.pointers.is_none() {
+            return Ok(self);
+        }
+        let context = self
+            .template_context()
+            .context("composite identity requires request context")?;
+        if identity.composite_id(context)? != id {
+            bail!("request context disagrees with composite Resource ID");
+        }
+        let wire = context
+            .pointer(&identity.pointer)
+            .and_then(Value::as_str)
+            .context("missing wire ID")?;
+        Ok(Self {
+            id: Some(wire),
+            ..self
+        })
+    }
+
     fn template_context(&self) -> Option<&'a Value> {
         self.context
             .or_else(|| self.body.and_then(|values| values.first()))
@@ -90,14 +112,15 @@ pub fn execute(
     input: OperationInput<'_>,
     auth: &BTreeMap<String, Secret<String>>,
 ) -> Result<RemoteResult> {
+    let wire = input.wire_input(resource_type)?;
     let operation_path = operation_path(operation, input.namespace);
     let path = render_path(
         &operation_path,
         input.namespace,
-        input.id,
+        wire.id,
         input.template_context(),
     );
-    let body = build_request_body(operation, input)?;
+    let body = build_request_body(operation, wire)?;
     let mut request = http_request(target, app, &operation.method, &path, auth)?;
     if !operation.query.is_empty() {
         request = request.query(&operation.query);

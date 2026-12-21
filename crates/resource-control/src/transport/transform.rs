@@ -39,7 +39,12 @@ fn set_wire_identity(
     operation: &Operation,
 ) -> Result<()> {
     let pointer = &resource_type.id.pointer;
-    let identity = canonical_id(value, resource_type);
+    let identity = if resource_type.id.pointers.is_some() {
+        resource_type.id.resource_id(value)?;
+        pointer_string(value, pointer)
+    } else {
+        canonical_id(value, resource_type)
+    };
     let wire_identity = pointer_string(value, pointer);
     if operation.includes_identity_in_body() {
         if let (None, Some(identity)) = (wire_identity, identity) {

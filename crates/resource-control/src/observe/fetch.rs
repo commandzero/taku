@@ -281,7 +281,7 @@ impl ObservationGroup {
             identity.resource_type,
         )?;
         let resolved = &discovery.resolved[identity.target];
-        let file = if path.exists() {
+        let mut file = if path.exists() {
             load_observation(path)?
         } else {
             ObservationFile {
@@ -291,9 +291,17 @@ impl ObservationGroup {
                 application_version: resolved.application_version.clone(),
                 catalog_version: resolved.catalog_version.clone(),
                 definitions: BTreeMap::new(),
+                identity_pointers: None,
                 resources: BTreeMap::new(),
             }
         };
+        // A legacy raw ID may itself look like a new composite key. A partial
+        // Fetch must never rebind unselected entries from another ID scheme.
+        let pointers = &resolved.resource_types[identity.resource_type].id.pointers;
+        if &file.identity_pointers != pointers {
+            file.resources.clear();
+            file.identity_pointers.clone_from(pointers);
+        }
         Ok(Self {
             binding_changed: file.binding != binding,
             file,

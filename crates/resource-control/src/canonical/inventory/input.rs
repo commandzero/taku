@@ -3,7 +3,7 @@ use crate::canonical::paths::{
     has_resource_extension, is_deletion_marker, reject_symlink_components, resource_paths,
 };
 use crate::canonical::{
-    InventoryEntry, TAKU_ID_POINTER, canonical_id, display_name_value, parse_resource,
+    InventoryEntry, TAKU_ID_POINTER, canonical_id, display_id, display_name_value, parse_resource,
     pointer_string, short_id,
 };
 use crate::{DisplayNameStrategy, IdScope, ResourceType, WriteIntent};
@@ -53,12 +53,13 @@ impl ResourceInput<'_> {
         if !selected(&self.scope.selection.ids, &id) {
             return Ok(None);
         }
+        let label = display_id(&value, self.resource_type, &id);
         let name = display_name_value(&value, &self.resource_type.display_name)
-            .unwrap_or_else(|| id.clone());
+            .unwrap_or_else(|| label.to_owned());
         let display_name = match self.resource_type.display_name.strategy {
             DisplayNameStrategy::Id => id.clone(),
             DisplayNameStrategy::Name => name.clone(),
-            DisplayNameStrategy::NameId => format!("{}-{}", name, short_id(&id)),
+            DisplayNameStrategy::NameId => format!("{}-{}", name, short_id(label)),
         };
         Ok(Some(InventoryEntry {
             environment: self.scope.environment.to_owned(),
@@ -147,7 +148,7 @@ fn identify(
     relative: &Path,
 ) -> Result<(String, bool)> {
     if let Some(id) = canonical_id(value, resource_type) {
-        if pointer_string(value, TAKU_ID_POINTER).is_none() {
+        if pointer_string(value, TAKU_ID_POINTER).as_deref() != Some(id.as_str()) {
             crate::transport::insert_pointer(value, TAKU_ID_POINTER, Value::String(id.clone()))?;
         }
         return Ok((id, false));
@@ -158,7 +159,7 @@ fn identify(
         return Ok((format!("pending:{}", relative.display()), true));
     }
     bail!(
-        "Resource {} has no string ID at {TAKU_ID_POINTER}",
+        "Resource {} has no string ID at {TAKU_ID_POINTER} or has inconsistent identity fields",
         path.display()
     );
 }
