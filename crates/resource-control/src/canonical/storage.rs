@@ -108,7 +108,7 @@ fn render_json5(value: &Value, pointer: &str, indent: usize, embedded_yaml: &[St
 }
 
 fn use_triple_quotes(text: &str) -> bool {
-    text.contains('\n') && !text.contains("\"\"\"")
+    text.contains('\n') && !text.contains("\"\"\"") && !text.ends_with('"')
 }
 
 pub(crate) fn remove_canonical_resource(path: &Path) -> Result<()> {
@@ -129,22 +129,62 @@ pub(crate) fn remove_canonical_resource(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn normalize_triple_quotes(input: &str) -> String {
+fn normalize_triple_quotes(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("\"\"\"") {
+        return input.into();
+    }
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(start) = rest.find("\"\"\"") {
-        output.push_str(&rest[..start]);
+    while let Some(start) = triple_quote_start(rest) {
         let after = &rest[start + 3..];
-        if let Some(end) = after.find("\"\"\"") {
-            output.push_str(&serde_json::to_string(&after[..end]).unwrap());
-            rest = &after[end + 3..];
-        } else {
-            output.push_str(&rest[start..]);
-            return output;
-        }
+        let Some(end) = after.find("\"\"\"") else {
+            break;
+        };
+        // Older writers emitted one or two final YAML quotes adjacent to the
+        // delimiter. Only the last three quotes in that run close the string.
+        let trailing = after[end + 3..]
+            .bytes()
+            .take(2)
+            .take_while(|&b| b == b'"')
+            .count();
+        output.push_str(&rest[..start]);
+        output.push_str(&serde_json::to_string(&after[..end + trailing]).unwrap());
+        rest = &after[end + trailing + 3..];
     }
     output.push_str(rest);
-    output
+    output.into()
+}
+
+// Triple quotes inside ordinary JSON5 strings and comments are literal text.
+fn triple_quote_start(input: &str) -> Option<usize> {
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        let rest = chars.as_str();
+        match ch {
+            '"' if rest.starts_with("\"\"") => return Some(input.len() - rest.len() - 1),
+            '"' | '\'' => skip_string(&mut chars, ch),
+            '/' if rest.starts_with('/') => {
+                chars.find(|&c| json5::char::is_json5_line_terminator(c))?;
+            }
+            '/' if rest.starts_with('*') => {
+                chars = rest[1..].split_once("*/")?.1.chars();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn skip_string(chars: &mut std::str::Chars<'_>, quote: char) {
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            c if c == quote => break,
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +270,50 @@ mod tests {
         assert!(!text.contains("\"yaml\": \"\"\""));
         let parsed: Value = json5::from_str(&normalize_triple_quotes(&text)).unwrap();
         assert_eq!(parsed, value);
+    }
+
+    #[test]
+    fn quoted_yaml_endings_read_legacy_files_and_write_unambiguous_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("workflow.json");
+        for yaml in [
+            "name: Workflow\ndescription: \"hello\"",
+            "name: Workflow\ndescription: \"\"",
+        ] {
+            let value = json!({"yaml": yaml});
+            let legacy = format!(r#"{{"yaml": """{yaml}"""}}"#);
+            std::fs::write(&path, legacy).unwrap();
+            assert_eq!(parse_resource(&path).unwrap(), value);
+
+            write_resource_with_embedded_yaml(&path, &value, &["/yaml".to_owned()]).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), value);
+            assert_eq!(parse_resource(&path).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn triple_quotes_ignore_comments_and_escaped_json5_literals() {
+        let input = r##"{
+            // """ not a string
+            label: 'it\'s """',
+            /* """ */
+            other: "\" //",
+            yaml: """# é
+name: "test"""",
+            next: """another
+line"""
+        }"##;
+        let parsed: Value = json5::from_str(&normalize_triple_quotes(input)).unwrap();
+        assert_eq!(
+            parsed,
+            json!({
+                "label": "it's \"\"\"",
+                "other": "\" //",
+                "yaml": "# é\nname: \"test\"",
+                "next": "another\nline"
+            })
+        );
     }
 
     #[test]

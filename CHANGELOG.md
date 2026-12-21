@@ -6,6 +6,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Round-trip embedded workflow YAML ending in quotes, including files produced by earlier versions.
 - Identify the Resource file or NDJSON response line when an integer falls outside Taku's supported JSON range.
 
 - Return a validation error when Promotion explicitly names an unknown Target in a Multi-layout Project or between Single-layout Projects.
