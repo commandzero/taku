@@ -89,12 +89,17 @@ impl Entry {
         }
         let source = checked(root, &self.source)?;
         let dest = checked(root, &self.destination)?;
-        ensure!(
-            hash(&fs::read(&backup)?) == self.before,
-            "migration backup changed"
-        );
+        // The backup is the original inode, possibly edited between verify and
+        // rename. A failed publish must return those bytes to their owner.
+        if source.try_exists()? && same_file::is_same_file(&source, &backup)? {
+            return Ok(());
+        }
         let staged = checked(dir, Path::new(&format!("{index}.new")))?;
         if dest.try_exists()? && same_file::is_same_file(&dest, staged)? {
+            ensure!(
+                hash(&fs::read(&backup)?) == self.before,
+                "migration backup changed after publication"
+            );
             ensure!(
                 hash(&fs::read(&dest)?) == self.after,
                 "cannot roll back modified {}",
@@ -102,12 +107,10 @@ impl Entry {
             );
             fs::remove_file(dest)?;
         }
-        ensure!(
-            !source.try_exists()?,
-            "cannot restore over {}",
-            source.display()
-        );
-        fs::rename(backup, source)?;
+        // Create exclusively so a concurrent recreation cannot be overwritten.
+        // Leave the backup linked until discard, making recovery restartable.
+        fs::hard_link(backup, &source)
+            .with_context(|| format!("cannot restore {}", source.display()))?;
         Ok(())
     }
 }
@@ -165,6 +168,72 @@ pub(super) fn apply(root: &Path, changes: &[Change]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_preserves_an_edit_between_verification_and_rename() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let dir = root.join(ACTIVE);
+        fs::create_dir_all(&dir)?;
+        let first = Change::new("a.json".into(), "a.toon".into(), b"{}", b"new".to_vec());
+        let second = Change::new("b.json".into(), "b.toon".into(), b"{}", b"new".to_vec());
+        for (index, change) in [&first, &second].iter().enumerate() {
+            fs::write(root.join(&change.entry.source), b"{}")?;
+            fs::write(dir.join(format!("{index}.new")), &change.bytes)?;
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec(&[&first.entry, &second.entry])?,
+        )?;
+        first.entry.publish(root, &dir, 0)?;
+        second.entry.verify(root)?;
+        // Crash immediately after moving an edited source into the journal.
+        fs::write(root.join("b.json"), b"edited")?;
+        fs::rename(root.join("b.json"), dir.join("1.old"))?;
+        recover(root)?;
+        assert_eq!(fs::read(root.join("b.json"))?, b"edited");
+        assert_eq!(fs::read(root.join("a.json"))?, b"{}");
+        assert!(!root.join("a.toon").exists());
+        assert!(!dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn late_publish_failure_restores_resources_cache_and_config() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::create_dir_all(root.join(".taku/cache"))?;
+        let files = [
+            ("a.json", "a.toon", "resource"),
+            (
+                ".taku/cache/items.yaml",
+                ".taku/cache/items.yaml",
+                "observations",
+            ),
+            (".taku/project.yaml", ".taku/project.yaml", "config"),
+            // Preflight accepts a free destination, but linking into a missing parent fails.
+            ("b.json", "missing/b.toon", "last"),
+        ];
+        let mut changes = Vec::new();
+        for (source, dest, original) in files {
+            fs::write(root.join(source), original)?;
+            changes.push(Change::new(
+                source.into(),
+                dest.into(),
+                original.as_bytes(),
+                b"replacement".to_vec(),
+            ));
+        }
+        let error = apply(root, &changes).unwrap_err();
+        assert_eq!(error.to_string(), "converting b.json");
+        for (source, _, original) in files {
+            assert_eq!(fs::read_to_string(root.join(source))?, original);
+        }
+        assert!(!root.join("a.toon").exists());
+        assert!(!root.join(ACTIVE).exists());
+        Ok(())
+    }
+
     #[test]
     fn interrupted_publish_restores_originals() {
         let tmp = tempfile::tempdir().unwrap();

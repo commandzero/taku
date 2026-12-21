@@ -1,15 +1,7 @@
 use assert_cmd::Command;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
 use std::process::Command as StdCommand;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
-use std::thread;
-use std::time::Duration;
 use tempfile::TempDir;
-use tiny_http::{Header, Response, Server};
 
 #[path = "cli_elasticsearch/api.rs"]
 mod api;
