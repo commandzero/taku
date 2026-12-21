@@ -1,0 +1,171 @@
+use super::{Api, output, project_at, run};
+use serde_json::{Value, json};
+use std::fs;
+use tempfile::TempDir;
+
+fn policies(_: &str) -> Value {
+    json!({
+        "logs.prod": {"policy": {}},
+        "logs-prod": {"policy": {}},
+        "logs-prod-9030e9c3": {"policy": {}}
+    })
+}
+
+fn pipelines(_: &str) -> Value {
+    json!({
+        "a-common01": {"name": "pipeline", "processors": []},
+        "b-common01": {"name": "pipeline", "processors": []}
+    })
+}
+
+fn configure_display(project: &TempDir, resource_type: &str, policy: Value) {
+    let path = project
+        .path()
+        .join(".taku/applications/elasticsearch/version-9.yaml");
+    let mut catalog: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&path).unwrap()).unwrap();
+    catalog["resource_types"][resource_type][0]["display_name"] =
+        serde_yaml::to_value(policy).unwrap();
+    fs::write(path, serde_yaml::to_string(&catalog).unwrap()).unwrap();
+}
+
+fn assert_id(project: &TempDir, path: &str, expected: &str) {
+    let bytes = fs::read(project.path().join(path)).unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(document["_taku"]["id"], expected);
+}
+
+#[test]
+fn sanitized_names_reserve_other_resources_preferred_filenames_before_using_a_digest() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    run(
+        &project,
+        &[
+            "add",
+            "es",
+            "ilm_policies",
+            "logs.prod",
+            "logs-prod-9030e9c3",
+            "logs-prod",
+        ],
+    );
+    assert_id(&project, "es/ilm_policies/logs-prod.json", "logs-prod");
+    assert_id(
+        &project,
+        "es/ilm_policies/logs-prod-9030e9c3.json",
+        "logs-prod-9030e9c3",
+    );
+    assert_id(
+        &project,
+        "es/ilm_policies/logs-prod-9030e9c310f72c85.json",
+        "logs.prod",
+    );
+    let listed = run(&project, &["list", "es", "ilm_policies"]);
+    assert_eq!(listed["result"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn matching_display_names_and_short_ids_use_the_full_id_to_break_ties() {
+    let api = Api::start(pipelines);
+    let project = project_at(&api.url);
+    run(
+        &project,
+        &["add", "es", "ingest_pipelines", "b-common01", "a-common01"],
+    );
+    assert_id(
+        &project,
+        "es/ingest_pipelines/pipeline-common01.json",
+        "a-common01",
+    );
+    assert_id(
+        &project,
+        "es/ingest_pipelines/pipeline-common01-88338e83.json",
+        "b-common01",
+    );
+}
+
+#[test]
+fn adding_a_colliding_id_later_preserves_the_existing_file() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    configure_display(&project, "ilm_policies", json!({"strategy": "id"}));
+    run(&project, &["add", "es", "ilm_policies", "logs.prod"]);
+    let original = project.path().join("es/ilm_policies/logs-prod.json");
+    let bytes = fs::read(&original).unwrap();
+    run(&project, &["add", "es", "ilm_policies", "logs-prod"]);
+    assert_eq!(fs::read(original).unwrap(), bytes);
+    assert_id(
+        &project,
+        "es/ilm_policies/logs-prod-123a5261.json",
+        "logs-prod",
+    );
+}
+
+#[test]
+fn invalid_fallback_destination_prevents_all_writes() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    let dir = project.path().join("es/ilm_policies");
+    let invalid = dir.join("logs-prod-9030e9c3.json");
+    fs::create_dir_all(&invalid).unwrap();
+    let args = ["add", "es", "ilm_policies", "logs.prod", "logs-prod"];
+    let rejected = output(&project, &args);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("wrong file type"));
+    assert!(invalid.is_dir());
+    assert!(!dir.join("logs-prod.json").exists());
+}
+
+#[test]
+fn occupied_staging_file_is_preserved() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    let dir = project.path().join("es/ilm_policies");
+    fs::create_dir_all(&dir).unwrap();
+    let staging = dir.join("logs-prod.taku.tmp");
+    fs::write(&staging, "not ours").unwrap();
+    let rejected = output(&project, &["add", "es", "ilm_policies", "logs.prod"]);
+    assert!(!rejected.status.success());
+    assert_eq!(fs::read_to_string(staging).unwrap(), "not ours");
+    assert!(!dir.join("logs-prod.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_is_never_a_free_destination() {
+    let api = Api::start(policies);
+    let project = project_at(&api.url);
+    let dir = project.path().join("es/ilm_policies");
+    fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("logs-prod.json");
+    let outside = project.path().join("outside");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let rejected = output(&project, &["add", "es", "ilm_policies", "logs.prod"]);
+    assert!(!rejected.status.success());
+    assert!(link.is_symlink());
+    assert!(!outside.exists());
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn duplicate_unique_names_are_rejected_before_writes_even_after_a_manual_rename() {
+    let api = Api::start(pipelines);
+    let project = project_at(&api.url);
+    configure_display(
+        &project,
+        "ingest_pipelines",
+        json!({"strategy":"name", "unique":true}),
+    );
+    let dir = project.path().join("es/ingest_pipelines");
+    let both = ["add", "es", "ingest_pipelines", "a-common01", "b-common01"];
+    let rejected = output(&project, &both);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Display Name collision"));
+    assert!(!dir.join("pipeline.json").exists());
+    run(&project, &both[..4]);
+    fs::rename(dir.join("pipeline.json"), dir.join("custom.json")).unwrap();
+    let next = output(&project, &["add", "es", "ingest_pipelines", "b-common01"]);
+    assert!(!next.status.success());
+    assert!(String::from_utf8_lossy(&next.stderr).contains("Display Name collision"));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}

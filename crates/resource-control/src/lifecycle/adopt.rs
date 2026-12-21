@@ -1,11 +1,9 @@
+mod paths;
+
 use super::LifecycleResult;
-use crate::canonical::{
-    Selection, resource_directory_in_namespace, resource_path, safe_filename,
-    write_canonical_resource,
-};
+use crate::canonical::Selection;
 use crate::observe::{RemoteDiscovery, RemoteEntry, discover_remote, remote_query};
 use crate::transport::{OperationInput, RemoteResult, execute_retry_safe};
-use crate::{Project, ResourceType};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,20 +18,20 @@ pub fn add_remote(
     }
     let discovery = discover_remote(root, selection, provider)?;
     discovery.persist_baselines()?;
-    let remote = remote_query(&discovery, selection, true)?;
-    let mut out = Vec::new();
-    for item in remote {
-        out.push(adopt(&discovery, item)?);
-    }
+    let mut items = remote_query(&discovery, selection, true)?;
     for id in &selection.ids {
-        if !out.iter().any(|r| &r.id == id) {
+        if !items.iter().any(|r| &r.id == id) {
             bail!("selected remote Resource {id} was not found or is already managed");
         }
     }
-    Ok(out)
+    for item in &mut items {
+        hydrate(&discovery, item)?;
+    }
+    paths::store_resources(&discovery, &items, selection)?;
+    Ok(items.into_iter().map(added).collect())
 }
 
-fn adopt(discovery: &RemoteDiscovery, mut item: RemoteEntry) -> Result<LifecycleResult> {
+fn hydrate(discovery: &RemoteDiscovery, item: &mut RemoteEntry) -> Result<()> {
     let root = &discovery.root;
     let project = &discovery.project;
     let target = &project.environments[&item.environment].targets[&item.target];
@@ -65,51 +63,18 @@ fn adopt(discovery: &RemoteDiscovery, mut item: RemoteEntry) -> Result<Lifecycle
         )?;
         item.value = hydrated_resource(response, &item.id)?;
     }
-    store_resource(root, project, &item, rt)?;
-    Ok(LifecycleResult {
+    Ok(())
+}
+
+fn added(item: RemoteEntry) -> LifecycleResult {
+    LifecycleResult {
         environment: item.environment,
         target: item.target,
         namespace: item.namespace,
         resource_type: item.resource_type,
         id: item.id,
         outcome: "added".into(),
-    })
-}
-
-fn store_resource(
-    root: &Path,
-    project: &Project,
-    item: &RemoteEntry,
-    rt: &ResourceType,
-) -> Result<()> {
-    let name = crate::canonical::display_name_value(&item.value, &rt.display_name)
-        .unwrap_or_else(|| item.id.clone());
-    let display = match rt.display_name.strategy {
-        crate::DisplayNameStrategy::Id => item.id.clone(),
-        crate::DisplayNameStrategy::Name => name,
-        crate::DisplayNameStrategy::NameId => {
-            format!("{}-{}", name, crate::canonical::short_id(&item.id))
-        }
-    };
-    let directory = resource_directory_in_namespace(
-        root,
-        project,
-        &item.environment,
-        &item.target,
-        item.namespace.as_deref(),
-        &item.resource_type,
-    );
-    let filename = if rt.filesystem.is_some() {
-        safe_filename(&display)
-    } else {
-        format!("{}.json", safe_filename(&display))
-    };
-    let path = resource_path(&directory, &item.value, rt, &filename)?;
-    if path.exists() {
-        bail!("Resource destination already exists: {}", path.display());
     }
-    write_canonical_resource(&path, &item.value, rt)?;
-    Ok(())
 }
 
 fn hydrated_resource(response: RemoteResult, id: &str) -> Result<serde_json::Value> {

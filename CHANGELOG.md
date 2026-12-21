@@ -6,6 +6,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Disambiguate colliding Resource filenames during Add while preserving existing files and unique Display Name checks.
 - Reuse Target discovery and resolved credentials across resources in Add and Fetch.
 - Round-trip embedded workflow YAML ending in quotes, including files produced by earlier versions.
 - Identify the Resource file or NDJSON response line when an integer falls outside Taku's supported JSON range.

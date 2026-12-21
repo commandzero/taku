@@ -121,3 +121,6 @@ fn add_discovers_the_target_once_for_all_selected_ids() {
         1
     );
 }
+
+#[path = "cli_reads/filenames.rs"]
+mod filenames;
