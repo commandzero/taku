@@ -18,4 +18,4 @@
 - [x] 3.1 Implement offline preview and explicit apply with collision checks, staging, path binding updates and recovery. Cover help and completion.
 - [x] 3.2 Test dirty and clean Resources, repeated conversion, mid-write interruption, rollback, occupied destinations and pending Push recovery. Verify zero network requests and no new sync actions.
 - [x] 3.3 Document defaults, reader upgrades, migration warnings and recovery. Record representative line counts and diffs and update the changelog.
-- [ ] 3.4 Run locked workspace checks, full preflight and minimum compiler preflight. Synchronize specs and archive only after acceptance scenarios pass.
+- [x] 3.4 Run locked workspace checks, full preflight and minimum compiler preflight. Synchronize specs and archive only after acceptance scenarios pass.
