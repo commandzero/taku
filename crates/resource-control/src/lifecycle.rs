@@ -30,6 +30,7 @@ pub struct LifecycleResult {
 
 pub fn remove(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>> {
     let root = git_root(root)?;
+    let _paths = crate::project::guard_resource_paths(&root)?;
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let inventory = list_inventory(&root, selection)?;
@@ -110,6 +111,7 @@ fn deletion_guard(root: &Path, project: &crate::Project, item: &InventoryEntry) 
 
 pub fn forget(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>> {
     let root = git_root(root)?;
+    let _paths = crate::project::guard_resource_paths(&root)?;
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let mut out = Vec::new();

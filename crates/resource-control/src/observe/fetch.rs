@@ -40,6 +40,7 @@ pub fn fetch(
     selection: &Selection,
     cli_provider: &BTreeMap<String, String>,
 ) -> Result<Vec<FetchResult>> {
+    let _paths = crate::project::guard_resource_paths(&crate::git_root(root)?)?;
     let discovery = discover_remote(root, selection, cli_provider)?;
     let inventory =
         list_inventory_with_resolved(&discovery.root, selection, Some(&discovery.resolved))?;

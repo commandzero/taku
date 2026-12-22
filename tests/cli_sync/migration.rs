@@ -129,3 +129,35 @@ fn unfinished_push_blocks_conversion() {
     );
     assert!(target.requests.lock().unwrap().is_empty());
 }
+
+#[test]
+fn migration_lock_blocks_writers_before_inventory_or_remote_work() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    let root = project.path();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(".taku/cache/project.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // Invalid input makes it observable if a command inspects inventory first.
+    fs::write(root.join("es/ingest_pipelines/Pipeline.json"), "{").unwrap();
+    for args in [
+        &["push", "--yes"][..],
+        &["fetch"],
+        &["pull", "--yes"],
+        &["remove", "es", "ingest_pipelines", "pipe-1"],
+        &["forget", "es", "ingest_pipelines", "pipe-1"],
+    ] {
+        let result = output(&project, args);
+        let message = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(message.contains("Project is locked"), "{args:?}: {message}");
+    }
+    assert!(!root.join(".taku/journals/dev/push.yaml").exists());
+    assert!(target.requests.lock().unwrap().is_empty());
+    drop(lock);
+    let result = output(&project, &["push", "--yes"]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid JSON Resource"));
+}
