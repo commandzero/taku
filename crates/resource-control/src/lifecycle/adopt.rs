@@ -1,14 +1,11 @@
+mod paths;
+
 use super::LifecycleResult;
-use crate::application::load_installed;
-use crate::canonical::{
-    Selection, resource_directory_in_namespace, resource_path, safe_filename,
-    write_canonical_resource,
+use crate::canonical::Selection;
+use crate::observe::{RemoteDiscovery, RemoteEntry, discover_remote, reads, remote_query};
+use crate::transport::{
+    INTERNAL_GUARD_POINTER, OperationInput, RemoteResult, execute_retry_safe, remove_pointer,
 };
-use crate::observe::{RemoteEntry, remote_list};
-use crate::provider::resolve_auth;
-use crate::resolution::discover;
-use crate::transport::{OperationInput, RemoteResult, execute_retry_safe};
-use crate::{Project, ResourceType, git_root, load_project};
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,32 +18,52 @@ pub fn add_remote(
     if selection.ids.is_empty() {
         bail!("Add requires at least one exact Resource ID");
     }
-    let root = git_root(root)?;
-    let project = load_project(&root)?;
-    let remote = remote_list(&root, selection, false, provider)?;
-    let mut out = Vec::new();
-    for item in remote.into_iter().filter(|item| !item.tracked) {
-        out.push(adopt(&root, &project, item, provider)?);
-    }
+    // Serialize inventory checks and filename reservations with other local adopters.
+    let _lock = crate::project::lock_project(&crate::git_root(root)?)?;
+    let discovery = discover_remote(root, selection, provider)?;
+    discovery.persist_baselines()?;
+    let mut items = remote_query(&discovery, selection, true)?;
     for id in &selection.ids {
-        if !out.iter().any(|r| &r.id == id) {
+        if !items.iter().any(|r| &r.id == id) {
             bail!("selected remote Resource {id} was not found or is already managed");
         }
     }
-    Ok(out)
+    let inputs = individual_reads(&discovery, &mut items);
+    reads::collect(discovery.project.max_requests, inputs, |item, gate| {
+        hydrate(&discovery, item, gate)
+    })?;
+    paths::store_resources(&discovery, &items, selection)?;
+    Ok(items.into_iter().map(added).collect())
 }
 
-fn adopt(
-    root: &Path,
-    project: &Project,
-    mut item: RemoteEntry,
-    provider: &BTreeMap<String, String>,
-) -> Result<LifecycleResult> {
+fn individual_reads<'a>(
+    discovery: &RemoteDiscovery,
+    items: &'a mut [RemoteEntry],
+) -> Vec<&'a mut RemoteEntry> {
+    // remote_query sorts the selected, untracked IDs by collection.
+    let mut inputs = Vec::new();
+    for group in items.chunk_by_mut(|a, b| {
+        a.target == b.target && a.namespace == b.namespace && a.resource_type == b.resource_type
+    }) {
+        let first = &group[0];
+        let rt = &discovery.resolved[&first.target].resource_types[&first.resource_type];
+        if group.len() == 1 || !rt.operations.list.as_ref().is_some_and(|op| op.hydrates) {
+            inputs.extend(group);
+        }
+    }
+    inputs
+}
+
+fn hydrate(
+    discovery: &RemoteDiscovery,
+    item: &mut RemoteEntry,
+    gate: &reads::ReadGate,
+) -> Result<()> {
+    let root = &discovery.root;
+    let project = &discovery.project;
     let target = &project.environments[&item.environment].targets[&item.target];
-    let app = load_installed(root, &target.application)?;
-    let auth = resolve_auth(root, project, &item.environment, target, provider)?;
-    let discovered = discover(&app, target, &auth)?;
-    let rt = &discovered.resource_types[&item.resource_type];
+    let session = &discovery.sessions[&item.target];
+    let rt = &discovery.resolved[&item.target].resource_types[&item.resource_type];
     let metadata_track = crate::hints::resolve(
         root,
         project,
@@ -57,9 +74,10 @@ fn adopt(
     )?
     .track;
     if let Some(read) = &rt.operations.read {
+        let _permit = gate.enter(read);
         let response = execute_retry_safe(
             target,
-            &app,
+            &session.app,
             rt,
             read,
             OperationInput {
@@ -69,55 +87,23 @@ fn adopt(
                 metadata_track,
                 ..Default::default()
             },
-            &auth,
+            &session.auth,
         )?;
         item.value = hydrated_resource(response, &item.id)?;
+        remove_pointer(&mut item.value, INTERNAL_GUARD_POINTER)?;
     }
-    store_resource(root, project, &item, rt)?;
-    Ok(LifecycleResult {
+    Ok(())
+}
+
+fn added(item: RemoteEntry) -> LifecycleResult {
+    LifecycleResult {
         environment: item.environment,
         target: item.target,
         namespace: item.namespace,
         resource_type: item.resource_type,
         id: item.id,
         outcome: "added".into(),
-    })
-}
-
-fn store_resource(
-    root: &Path,
-    project: &Project,
-    item: &RemoteEntry,
-    rt: &ResourceType,
-) -> Result<()> {
-    let name = crate::canonical::display_name_value(&item.value, &rt.display_name)
-        .unwrap_or_else(|| item.id.clone());
-    let display = match rt.display_name.strategy {
-        crate::DisplayNameStrategy::Id => item.id.clone(),
-        crate::DisplayNameStrategy::Name => name,
-        crate::DisplayNameStrategy::NameId => {
-            format!("{}-{}", name, crate::canonical::short_id(&item.id))
-        }
-    };
-    let directory = resource_directory_in_namespace(
-        root,
-        project,
-        &item.environment,
-        &item.target,
-        item.namespace.as_deref(),
-        &item.resource_type,
-    );
-    let filename = if rt.filesystem.is_some() {
-        safe_filename(&display)
-    } else {
-        format!("{}.json", safe_filename(&display))
-    };
-    let path = resource_path(&directory, &item.value, rt, &filename)?;
-    if path.exists() {
-        bail!("Resource destination already exists: {}", path.display());
     }
-    write_canonical_resource(&path, &item.value, rt)?;
-    Ok(())
 }
 
 fn hydrated_resource(response: RemoteResult, id: &str) -> Result<serde_json::Value> {

@@ -73,6 +73,7 @@ pub fn initialize(
         bail!("Project is already initialized");
     }
     let project = Project {
+        resource_format: crate::ResourceFormat::Toon,
         schema_version: SCHEMA_VERSION,
         layout,
         environments,
@@ -95,6 +96,9 @@ pub fn initialize(
 
 pub fn load_project(root: &Path) -> Result<Project> {
     let root = git_root(root)?;
+    if root.join(crate::migration::ACTIVE).try_exists()? {
+        bail!("interrupted TOON migration, run taku migrate --to toon --apply to recover");
+    }
     let text = fs::read_to_string(root.join(".taku/project.yaml")).context("not a Taku Project")?;
     let project: Project = serde_yaml::from_str(&text).context("invalid Project metadata")?;
     if project.schema_version != SCHEMA_VERSION {
@@ -110,20 +114,35 @@ pub fn load_project(root: &Path) -> Result<Project> {
     Ok(project)
 }
 
+// Take this before reading project configuration or inventory and retain it
+// through persistence. Ordinary writers can still run in parallel, while
+// migration requires exclusive access before recovery and planning.
+pub(crate) fn guard_resource_paths(root: &Path) -> Result<fs::File> {
+    let lock = project_lock_file(root)?;
+    lock.try_lock_shared()
+        .context("Project is locked for an exclusive operation, retry later")?;
+    Ok(lock)
+}
+
 pub(crate) fn lock_project(root: &Path) -> Result<fs::File> {
+    let lock = project_lock_file(root)?;
+    lock.lock().context("failed to lock Project metadata")?;
+    Ok(lock)
+}
+
+fn project_lock_file(root: &Path) -> Result<fs::File> {
     let taku_dir = root.join(".taku");
     fs::metadata(&taku_dir).context("not a Taku Project")?;
     let cache = taku_dir.join("cache");
+    crate::canonical::reject_symlink_components(root, &cache.join("project.lock"))?;
     fs::create_dir_all(&cache).context("failed to create Project lock directory")?;
-    let lock = fs::File::options()
+    fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(cache.join("project.lock"))
-        .context("failed to open Project lock")?;
-    lock.lock().context("failed to lock Project metadata")?;
-    Ok(lock)
+        .context("failed to open Project lock")
 }
 
 fn save_project(root: &Path, project: &Project) -> Result<()> {

@@ -15,6 +15,13 @@ pub(super) fn validate_operations(operations: &crate::Operations, owner: &str) -
         ("delete", operations.delete.as_ref(), false, false),
     ] {
         let Some(operation) = operation else { continue };
+        let many_list = name == "list" && operation.cardinality == Cardinality::Many;
+        if operation.hydrates && !many_list {
+            bail!("Resource Type {owner} {name}: hydrates requires a Many List Operation");
+        }
+        if operation.hydrates && operations.read.is_none() {
+            bail!("Resource Type {owner} {name}: hydrates requires a Read Operation for fallback");
+        }
         validate_response_use(operation, owner, name, observes_response)?;
         let label = format!("Resource Type {owner} {name}");
         OperationValidation {

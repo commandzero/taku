@@ -1,4 +1,6 @@
+mod composite;
 mod inventory;
+pub(crate) use composite::display_id;
 mod paths;
 mod storage;
 
@@ -95,6 +97,9 @@ pub fn pointer_string(value: &Value, pointer: &str) -> Option<String> {
 /// Resolve a Resource ID from the canonical namespace, with a fallback for
 /// older hand-authored Resources that predate `_taku.id`.
 pub fn canonical_id(value: &Value, resource_type: &ResourceType) -> Option<String> {
+    if resource_type.id.pointers.is_some() {
+        return resource_type.id.resource_id(value).ok();
+    }
     pointer_string(value, TAKU_ID_POINTER)
         .or_else(|| pointer_string(value, &resource_type.id.pointer))
 }

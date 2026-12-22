@@ -37,7 +37,9 @@ fn check_metadata_overlaps(
     pointer: &str,
 ) -> Result<()> {
     use crate::model::json_pointers_overlap as overlaps;
-    let required = std::iter::once(resource_type.id.pointer.as_str())
+    let required = resource_type
+        .id
+        .fields()
         .chain(resource_type.display_name.pointers())
         .chain(resource_type.sensitive_fields.iter().map(String::as_str));
     if required.into_iter().any(|other| overlaps(pointer, other)) {

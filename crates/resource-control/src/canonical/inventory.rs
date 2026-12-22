@@ -48,22 +48,26 @@ pub(crate) fn list_inventory_with_resolved(
             &mut result,
         )?;
     }
-    result.sort_by(|a, b| {
+    fn identity(item: &InventoryEntry) -> (&str, &str, Option<&str>, &str, &str) {
         (
-            &a.environment,
-            &a.target,
-            &a.namespace,
-            &a.resource_type,
-            &a.id,
+            &item.environment,
+            &item.target,
+            item.namespace.as_deref(),
+            &item.resource_type,
+            &item.id,
         )
-            .cmp(&(
-                &b.environment,
-                &b.target,
-                &b.namespace,
-                &b.resource_type,
-                &b.id,
-            ))
-    });
+    }
+    result.sort_by(|a, b| identity(a).cmp(&identity(b)));
+    for (a, b) in result.iter().zip(result.iter().skip(1)) {
+        if identity(a) == identity(b) {
+            bail!(
+                "duplicate Resource ID {} in {} and {}",
+                a.id,
+                a.path,
+                b.path
+            );
+        }
+    }
     check_display_names(&result)?;
     Ok(result)
 }

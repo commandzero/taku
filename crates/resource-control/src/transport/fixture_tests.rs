@@ -107,6 +107,8 @@ fn catalog_fixtures() -> Result<()> {
                 let canonical = inbound(&case.input, resource_type, track)
                     .with_context(|| format!("{label}: inbound"))?;
                 assert_eq!(&canonical, expected, "{label}: inbound");
+                let stored = crate::toon::encode(&canonical)?;
+                let canonical = crate::toon::decode(&stored)?;
                 for (write, expected) in &case.expected_outbound {
                     let operation = match write {
                         WriteOperation::Create => &resource_type.operations.create,

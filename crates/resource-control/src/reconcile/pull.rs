@@ -26,6 +26,7 @@ pub fn pull(
     missing: Option<MissingPolicy>,
 ) -> Result<Vec<PullResult>> {
     let root = git_root(root)?;
+    let _paths = crate::project::guard_resource_paths(&root)?;
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let context = PullContext {

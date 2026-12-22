@@ -36,45 +36,31 @@ fn project() -> TempDir {
         &["init", "--layout", "multi", "--environments", "dev,prod"],
     );
     run(&project, &["install", "elasticsearch", "kibana"]);
-    run(
-        &project,
-        &[
-            "target",
-            "--environment",
-            "dev",
-            "add",
-            "elasticsearch",
-            "es",
-            "--url",
-            "http://invalid",
-        ],
-    );
-    run(
-        &project,
-        &[
-            "target",
-            "--environment",
-            "dev",
-            "add",
-            "kibana",
-            "kb",
-            "--url",
-            "http://invalid",
-        ],
-    );
-    run(
-        &project,
-        &[
-            "target",
-            "--environment",
-            "prod",
-            "add",
-            "elasticsearch",
-            "prod-es",
-            "--url",
-            "http://invalid",
-        ],
-    );
+    for (environment, app, target) in [
+        ("dev", "elasticsearch", "es"),
+        ("dev", "kibana", "kb"),
+        ("prod", "elasticsearch", "prod-es"),
+    ] {
+        run(
+            &project,
+            &[
+                "target",
+                "--environment",
+                environment,
+                "add",
+                app,
+                target,
+                "--url",
+                "http://invalid",
+            ],
+        );
+    }
+    write_resources(&project);
+    configure_provider(&project);
+    project
+}
+
+fn write_resources(project: &TempDir) {
     let directory = project.path().join("dev/es/ingest_pipelines");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
@@ -89,6 +75,9 @@ fn project() -> TempDir {
         r#"{"id":"dashboard-1","type":"dashboard","attributes":{"title":"Dashboard"}}"#,
     )
     .unwrap();
+}
+
+fn configure_provider(project: &TempDir) {
     let metadata = project.path().join(".taku/project.yaml");
     let mut value: serde_yaml::Value =
         serde_yaml::from_str(&std::fs::read_to_string(&metadata).unwrap()).unwrap();
@@ -97,7 +86,6 @@ fn project() -> TempDir {
     )
     .unwrap();
     std::fs::write(metadata, serde_yaml::to_string(&value).unwrap()).unwrap();
-    project
 }
 
 fn query(project: &TempDir, intent: CompletionIntent) -> CompletionQuery {
@@ -130,7 +118,11 @@ fn candidate_interface_filters_sorts_describes_and_excludes_values() {
             .iter()
             .all(|candidate| candidate.description.is_some())
     );
+}
 
+#[test]
+fn resource_candidates_respect_selection_and_deletion_markers() {
+    let project = project();
     let mut types = query(
         &project,
         CompletionIntent::LocalResourceType {
@@ -176,7 +168,11 @@ fn candidate_interface_filters_sorts_describes_and_excludes_values() {
     resources_only.target = Some("es".into());
     resources_only.resource_type = Some("ingest_pipelines".into());
     assert!(completion_candidates(&resources_only).unwrap().is_empty());
+}
 
+#[test]
+fn provider_candidates_suggest_keys() {
+    let project = project();
     let provider = completion_candidates(&query(&project, CompletionIntent::ProviderKey)).unwrap();
     assert_eq!(
         provider
@@ -185,7 +181,11 @@ fn candidate_interface_filters_sorts_describes_and_excludes_values() {
             .collect::<Vec<_>>(),
         ["authorization=", "cloud_id="]
     );
+}
 
+#[test]
+fn namespace_candidates_and_composite_ids_use_the_selected_scope() {
+    let project = project();
     let mut namespaces = query(&project, CompletionIntent::Namespace { remote: false });
     namespaces.target = Some("kb".into());
     namespaces.resource_type = Some("saved_objects".into());
@@ -214,7 +214,7 @@ fn candidate_interface_filters_sorts_describes_and_excludes_values() {
     namespaced_ids.namespace = Some("team".into());
     assert_eq!(
         completion_candidates(&namespaced_ids).unwrap()[0].value,
-        "dashboard-1"
+        "dashboard:dashboard-1"
     );
 }
 
@@ -282,17 +282,18 @@ fn all_supported_shell_scripts_are_raw_and_sourceable() {
     }
 }
 
+fn help(args: &[&str]) -> String {
+    let output = Command::cargo_bin("taku")
+        .unwrap()
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
 #[test]
 fn command_help_advertises_only_relevant_scope_and_policy_options() {
-    let help = |args: &[&str]| {
-        let output = Command::cargo_bin("taku")
-            .unwrap()
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        String::from_utf8(output.stdout).unwrap()
-    };
     let validate = help(&["validate", "--help"]);
     for irrelevant in [
         "--environment",
@@ -321,13 +322,7 @@ fn command_help_advertises_only_relevant_scope_and_policy_options() {
 
 #[test]
 fn root_help_groups_flat_commands_by_scope() {
-    let output = Command::cargo_bin("taku")
-        .unwrap()
-        .arg("help")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let help = String::from_utf8(output.stdout).unwrap();
+    let help = help(&["help"]);
 
     let management_heading = help
         .find("taku configuration:")
@@ -369,21 +364,7 @@ fn root_help_groups_flat_commands_by_scope() {
 #[test]
 fn runtime_adapter_combines_static_parser_context_with_dynamic_candidates() {
     let project = project();
-    let binary = assert_cmd::cargo::cargo_bin!("taku");
-    let complete = |words: &[&str]| {
-        let output = StdCommand::new(binary)
-            .current_dir(project.path())
-            .env("COMPLETE", "fish")
-            .arg("--")
-            .arg("taku")
-            .arg("--project")
-            .arg(project.path())
-            .args(words)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        String::from_utf8(output.stdout).unwrap()
-    };
+    let complete = |words: &[&str]| runtime_complete(&project, words);
     assert!(complete(&["context", "set", "p"]).contains("prod"));
     assert!(complete(&["update", "e"]).contains("elasticsearch"));
     assert!(complete(&["target", "--environment", "dev", "rename", "e"]).contains("es"));
@@ -431,8 +412,12 @@ fn runtime_adapter_combines_static_parser_context_with_dynamic_candidates() {
         .contains("ingest_pipelines")
     );
     assert!(complete(&["promote", "--from", "prod", "--from-target", "p"]).contains("prod-es"));
+}
 
-    let failed_context = StdCommand::new(binary)
+#[test]
+fn missing_project_completion_is_silent() {
+    let project = project();
+    let failed_context = StdCommand::new(assert_cmd::cargo::cargo_bin!("taku"))
         .current_dir(project.path())
         .env("COMPLETE", "fish")
         .args(["--", "taku", "--project", "missing-project", "status", "e"])
@@ -541,7 +526,7 @@ fn namespace_rules_are_enforced_through_local_commands() {
     let before = project_files(&project);
     for command in ["list", "status", "diff", "remove", "forget"] {
         for path in [
-            vec!["kb", "saved_objects", "dashboard-1"],
+            vec!["kb", "saved_objects", "dashboard:dashboard-1"],
             vec!["es", "ingest_pipelines", "pipe-1", "--namespace", "default"],
         ] {
             let output = Command::cargo_bin("taku")

@@ -1,6 +1,7 @@
 mod execute;
 mod git_state;
 mod journal;
+pub(crate) use journal::check_migration;
 mod prepare;
 mod storage;
 
@@ -119,6 +120,7 @@ pub fn push(
     cli_provider: &BTreeMap<String, String>,
 ) -> Result<Vec<PushResult>> {
     let root = git_root(root)?;
+    let _paths = crate::project::guard_resource_paths(&root)?;
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let inventory = list_inventory(&root, selection)?;

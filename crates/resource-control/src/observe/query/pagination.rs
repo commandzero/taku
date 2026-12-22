@@ -58,6 +58,7 @@ fn read_sized(
         append_query_parameter(&mut operation.path, page_parameter, &page.to_string());
         append_query_parameter(&mut operation.path, size_parameter, &size.to_string());
         let Some(values) = fetch(&operation)? else {
+            check_missing_page(&operation, page > 1)?;
             break;
         };
         let count = values.len();
@@ -91,6 +92,7 @@ fn read_cursor(
             );
         }
         let Some(mut values) = fetch(&operation)? else {
+            check_missing_page(&operation, page > 0)?;
             break;
         };
         let next = take_cursor(&mut values)?;
@@ -105,6 +107,13 @@ fn read_cursor(
         }
     }
     Ok(resources)
+}
+
+fn check_missing_page(operation: &Operation, continuation: bool) -> Result<()> {
+    if operation.hydrates && continuation {
+        bail!("hydrating List Operation lost a continuation page");
+    }
+    Ok(())
 }
 
 fn take_cursor(values: &mut [Value]) -> Result<Option<String>> {

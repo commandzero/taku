@@ -159,3 +159,65 @@ Taku SHALL decode integer literals exactly in JSON and JSON5 Resource files and 
 - **WHEN** a JSON or NDJSON Resource response contains an out-of-range integer literal
 - **THEN** decoding fails and the diagnostic identifies the response and reports the numeric range error
 - **AND** an NDJSON diagnostic identifies the physical line containing the value
+
+### Requirement: Extended JSON input is independent of storage
+
+Taku SHALL retain accepted JSON5 input syntax and support triple-double-quoted strings in JSON and JSON5 Resource files, JSON Resource responses, Version Endpoint responses and configured embedded JSON values. Taku SHALL apply the same syntax within each nonblank physical NDJSON record. It SHALL preserve the existing exact integer range and reject overflow before floating-point conversion.
+
+#### Scenario: Comments and multiline content
+- **WHEN** an input contains line and block comments, single-quoted strings, unquoted keys, trailing commas, hexadecimal integers and a triple-quoted script
+- **THEN** Taku discards syntactic comments and decodes the same values as equivalent strict JSON
+- **AND** the script retains its line breaks, indentation, quotes, backslashes and comment text
+
+#### Scenario: Delimiters in data
+- **WHEN** an ordinary string contains a URL, escaped quotes or comment delimiters, or a comment contains triple quotes
+- **THEN** Taku respects string and comment boundaries without changing the string value or starting a multiline literal inside a comment
+
+#### Scenario: NDJSON framing
+- **WHEN** a triple-quoted string crosses physical lines in NDJSON
+- **THEN** Taku rejects the incomplete record at its original physical line, counting skipped blank lines
+- **AND** escaped newlines inside a single record remain valid
+
+#### Scenario: Invalid or sensitive input
+- **WHEN** decoding encounters an unterminated comment or string or an out-of-range integer after normalization
+- **THEN** local errors identify the file and remote Resource errors identify the original JSON position or NDJSON line with a safe error category
+- **AND** remote diagnostics omit response excerpts and untrusted parser messages
+- **AND** no partially decoded Resource collection is persisted
+
+#### Scenario: Storage syntax stays local
+- **WHEN** Push prepares a Resource read from TOON whose script contains comments and newlines
+- **THEN** it sends valid catalog-selected JSON or NDJSON with the script encoded as a string, preserving any configured multipart framing
+- **AND** the request contains no TOON framing or triple-quoted string delimiters outside JSON strings
+
+### Requirement: Composite Resource IDs preserve wire identity
+A Resource Type MAY declare ordered `id.pointers` for a universal ID. The system SHALL require at least two distinct top-level string fields ending with the wire `id.pointer`, reject reserved, sensitive or metadata components, and reject map bundles for such types. Catalogs without this declaration SHALL retain single-field identity independently of directory placement.
+
+#### Scenario: Invalid components
+- **WHEN** a catalog declares an identity field overlapping tracked metadata
+- **THEN** the application is rejected before observation
+
+### Requirement: Composite IDs identify Resources across operations
+The Resource ID SHALL join the individually percent-encoded UTF-8 components with colons, preserving unreserved characters. Exact selection, completion, observations and Deletion Markers SHALL use this composite ID. Templates SHALL substitute the original API ID for `{id}`. The built-in Kibana saved_objects type SHALL use `[/type, /id]`.
+
+#### Scenario: One wire ID across two types
+- **WHEN** a Space exports config and config-global objects both with API ID 9.4.2
+- **THEN** the two Resources have independent IDs and observations under `config:9.4.2` and `config-global:9.4.2`
+- **AND** reads, imports and deletes use the original type and ID
+
+#### Scenario: Separators in components
+- **WHEN** a dashboard has wire ID `a:b%20`
+- **THEN** its canonical Resource ID is `dashboard:a%3Ab%2520`
+
+#### Scenario: Existing desired state
+- **WHEN** a legacy file or Deletion Marker carries the original wire ID and all identity fields
+- **THEN** inventory derives the composite ID without writing the file or changing the guard
+- **AND** it rejects conflicting or incomplete identity fields
+
+#### Scenario: Wrong response
+- **WHEN** a targeted read returns an object of a different type with the same wire ID
+- **THEN** normalization reports a Transformation Conflict and does not record the returned object
+
+#### Scenario: Catalog upgrade with cached wire IDs
+- **WHEN** a project updates from single-field to composite identity
+- **THEN** Fetch discards observations indexed under the old identity scheme, even for a partial selection
+- **AND** Remove rejects a stale cache binding before changing any selected Resource

@@ -196,7 +196,13 @@ impl MarkerDirectory<'_> {
             .into_iter()
             .filter(|path| is_deletion_marker(path))
         {
-            let marker = load_deletion_marker(self, &path)?;
+            let mut marker = load_deletion_marker(self, &path)?;
+            if resource_type.id.pointers.is_some() {
+                let fields = serde_json::to_value(&marker.parameters)?;
+                marker.id = resource_type
+                    .id
+                    .local_composite_id(&fields, Some(&marker.id))?;
+            }
             if selected(&self.target.selection.ids, &marker.id) {
                 visit(path, marker)?;
             }

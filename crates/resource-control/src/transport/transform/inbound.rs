@@ -106,7 +106,8 @@ impl InboundResource {
 
     fn decode_embedded_json(&mut self, pointer: &str) -> Result<()> {
         if let Some(text) = self.value.pointer(pointer).and_then(Value::as_str) {
-            let parsed = json5::from_str(text).context("embedded JSON is malformed")?;
+            let parsed = crate::extended_json::decode(text)
+                .map_err(|_| anyhow::anyhow!("embedded JSON is malformed"))?;
             self.insert(pointer, sort_value(&parsed), Value::Null)?;
         }
         Ok(())

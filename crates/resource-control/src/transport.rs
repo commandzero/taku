@@ -22,6 +22,7 @@ use reqwest::Method;
 use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub enum RemoteResult {
@@ -44,6 +45,28 @@ pub struct OperationInput<'a> {
     pub metadata_track: bool,
 }
 impl<'a> OperationInput<'a> {
+    fn wire_input(self, resource_type: &ResourceType) -> Result<Self> {
+        let Some(id) = self.id else { return Ok(self) };
+        let identity = &resource_type.id;
+        if identity.pointers.is_none() {
+            return Ok(self);
+        }
+        let context = self
+            .template_context()
+            .context("composite identity requires request context")?;
+        if identity.composite_id(context)? != id {
+            bail!("request context disagrees with composite Resource ID");
+        }
+        let wire = context
+            .pointer(&identity.pointer)
+            .and_then(Value::as_str)
+            .context("missing wire ID")?;
+        Ok(Self {
+            id: Some(wire),
+            ..self
+        })
+    }
+
     fn template_context(&self) -> Option<&'a Value> {
         self.context
             .or_else(|| self.body.and_then(|values| values.first()))
@@ -74,7 +97,7 @@ pub fn execute_version_endpoint(
     let bytes = response
         .bytes()
         .map_err(|_| anyhow::anyhow!("Version Endpoint response failed"))?;
-    json5::from_str(
+    crate::extended_json::decode(
         std::str::from_utf8(&bytes)
             .map_err(|_| anyhow::anyhow!("Version Endpoint response is not UTF-8"))?,
     )
@@ -89,14 +112,15 @@ pub fn execute(
     input: OperationInput<'_>,
     auth: &BTreeMap<String, Secret<String>>,
 ) -> Result<RemoteResult> {
+    let wire = input.wire_input(resource_type)?;
     let operation_path = operation_path(operation, input.namespace);
     let path = render_path(
         &operation_path,
         input.namespace,
-        input.id,
+        wire.id,
         input.template_context(),
     );
-    let body = build_request_body(operation, input)?;
+    let body = build_request_body(operation, wire)?;
     let mut request = http_request(target, app, &operation.method, &path, auth)?;
     if !operation.query.is_empty() {
         request = request.query(&operation.query);
@@ -133,6 +157,10 @@ pub fn execute_retry_safe(
     Ok(result)
 }
 
+// Only connection state is shared. Apply all Target and provider headers per request.
+static HTTP_CLIENT: LazyLock<reqwest::Result<Client>> =
+    LazyLock::new(|| Client::builder().timeout(Duration::from_secs(30)).build());
+
 fn http_request(
     target: &TargetConfig,
     app: &ApplicationDefinition,
@@ -145,7 +173,9 @@ fn http_request(
         .map(|value| value.expose_secret().as_str())
         .unwrap_or(&target.url);
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
-    let client = Client::builder().timeout(Duration::from_secs(30)).build()?;
+    let client = HTTP_CLIENT
+        .as_ref()
+        .map_err(|_| anyhow::anyhow!("could not initialize HTTP client"))?;
     let method = Method::from_bytes(method.as_bytes()).context("invalid configured HTTP method")?;
     let mut request = client.request(method, &url);
     for (name, value) in &app.target_profile.headers {

@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 taku configuration:
   init        Initialize a Taku Project at the exact Git worktree root
+  migrate     Preview or apply offline Resource conversion to TOON
   app         List known Applications
   target      List or manage Environment-specific Targets
   install     Vendor Application definitions without creating Targets
@@ -196,6 +197,13 @@ impl From<LayoutArg> for RepositoryLayout {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Preview offline Resource conversion. Use --apply to write files.
+    Migrate {
+        #[arg(long,value_parser=["toon"])]
+        to: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Initialize a Taku Project at the exact Git worktree root.
     Init {
         #[arg(long, value_enum)]
@@ -418,6 +426,10 @@ fn run() -> Result<()> {
         non_interactive: options.non_interactive,
     };
     match options.command {
+        Commands::Migrate { apply, .. } => cli.report(
+            "migrate",
+            resource_control::migrate_to_toon(cli.project, apply)?,
+        )?,
         Commands::Init {
             layout,
             environment,

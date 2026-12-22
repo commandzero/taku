@@ -161,8 +161,8 @@ fn agent_builder_plugins_install_from_source_and_delete_without_force() {
     let mut add = vec!["add"];
     add.extend(selector);
     run(&project, &add);
-    let canonical: Value = serde_json::from_str(
-        &std::fs::read_to_string(directory.join("financial-analysis.json")).unwrap(),
+    let canonical: Value = toon_format::decode_strict(
+        &std::fs::read_to_string(directory.join("financial-analysis.toon")).unwrap(),
     )
     .unwrap();
     assert_eq!(
