@@ -167,6 +167,7 @@ mod tests {
             "/* unterminated",
             "{value: -0x8000000000000001}",
             "{value: +18446744073709551616}",
+            "{value: 18446744073709551616, value: 0}",
         ] {
             assert!(decode(bad).is_err());
         }

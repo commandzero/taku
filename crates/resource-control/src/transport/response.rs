@@ -206,7 +206,7 @@ fn is_number_out_of_range(error: &json5::Error) -> bool {
     if let Some(code) = error.code() {
         return code == json5::ErrorCode::OverflowParsingNumber;
     }
-    // json5 1.3.3 wraps serde_json and Rust integer overflow errors as custom messages.
+    // The extended JSON scanner and deserializer can report overflow as custom messages.
     let position = error.position();
     [
         "JSON number out of range",
