@@ -1,6 +1,24 @@
 use super::{FakeTarget, output, run, setup};
 
 #[test]
+fn marker_only_pull_rebuilds_a_missing_baseline_without_remote_reads() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    run(&project, &["fetch"]);
+    run(&project, &["remove", "es", "ingest_pipelines", "pipe-1"]);
+    let baseline = project.path().join(".taku/baselines/dev/es.yaml");
+    let before = std::fs::read(&baseline).unwrap();
+    std::fs::remove_file(&baseline).unwrap();
+    target.requests.lock().unwrap().clear();
+    let result = run(&project, &["pull", "--yes"]);
+    assert_eq!(result["result"].as_array().unwrap().len(), 1);
+    assert_eq!(result["result"][0]["id"], "pipe-1");
+    assert_eq!(result["result"][0]["outcome"], "unchanged");
+    assert_eq!(std::fs::read(baseline).unwrap(), before);
+    assert!(target.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn push_deletes_only_through_a_matching_guarded_marker_and_consumes_it() {
     let target = FakeTarget::start();
     let project = setup(&target);

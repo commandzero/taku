@@ -539,6 +539,77 @@ fn saved_object_directory(project: &TempDir, namespace: &str) -> std::path::Path
     directory
 }
 
+fn reconcile_tracking_scopes(scopes: [(&str, &str); 2]) {
+    let fake = Fake::with_saved_objects(vec![json!({
+        "id":"shared", "type":"dashboard", "attributes":{"title":"Remote"}, "created_at":"synthetic"
+    })]);
+    let project = setup(&fake.url);
+    edit_catalog(&project, |definition| {
+        let types = &mut definition["resource_types"];
+        types["saved_objects"][0]["metadata"] =
+            serde_yaml::to_value(json!({"fields":["/created_at"]})).unwrap();
+        // Same mock endpoint, independent Resource Type and directory policy.
+        if scopes[0].1 != scopes[1].1 {
+            types["other_objects"] = types["saved_objects"].clone();
+        }
+    });
+    let directories = scopes.map(|(space, ty)| {
+        let dir = project.path().join("kb").join(space).join(ty);
+        std::fs::create_dir_all(dir.join("dashboard")).unwrap();
+        std::fs::write(
+            dir.join("dashboard/Shared.json"),
+            r#"{"id":"shared","type":"dashboard","attributes":{"title":"Local"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".resource.yaml"),
+            "schema_version: 1\nmetadata: { track: true }\n",
+        )
+        .unwrap();
+        dir
+    });
+    run(&project, &["fetch"]);
+    run(&project, &["pull", "--yes"]);
+    for dir in &directories {
+        assert!(
+            std::fs::read_to_string(dir.join("dashboard/Shared.json"))
+                .unwrap()
+                .contains("created_at")
+        );
+    }
+    std::fs::write(
+        directories[1].join(".resource.yaml"),
+        "schema_version: 1\nmetadata: { track: false }\n",
+    )
+    .unwrap();
+    run(&project, &["fetch"]);
+    fake.urls.lock().unwrap().clear();
+    let pulled = run(&project, &["pull", "--yes"]);
+    assert_eq!(pulled["result"].as_array().unwrap().len(), 2);
+    for (index, dir) in directories.iter().enumerate() {
+        let text = std::fs::read_to_string(dir.join("dashboard/Shared.json")).unwrap();
+        assert!(text.contains("Remote"));
+        assert_eq!(text.contains("created_at"), index == 0, "{text}");
+    }
+    assert!(
+        run(&project, &["diff"])["result"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(fake.urls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reconciliation_isolates_same_id_across_namespaces() {
+    reconcile_tracking_scopes([("default", "saved_objects"), ("esdiag", "saved_objects")]);
+}
+
+#[test]
+fn reconciliation_isolates_same_id_across_resource_types() {
+    reconcile_tracking_scopes([("default", "saved_objects"), ("default", "other_objects")]);
+}
+
 fn write_namespace_examples(project: &TempDir) {
     for (namespace, id, title) in [
         ("esdiag", "dashboard-esdiag", "ESDiag Dashboard"),

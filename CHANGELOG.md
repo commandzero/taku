@@ -17,6 +17,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 - Disambiguate colliding Resource filenames during Add while preserving existing files and unique Display Name checks.
 - Shorten overlong Resource filenames during Add so long names, such as Kibana Data View titles, fit filesystem limits.
 - Reuse Target discovery and resolved credentials across resources in Add and Fetch.
+- Reuse Target configuration during Status, Diff and Pull. Pull rechecks baselines and observation bindings before applying changes.
 - Round-trip embedded workflow YAML ending in quotes, including files produced by earlier versions.
 - Identify the Resource file or NDJSON response line when an integer falls outside Taku's supported JSON range.
 

@@ -632,6 +632,114 @@ fn patch_mutation_mode_compares_and_pulls_only_fields_owned_by_the_resource() {
 }
 
 #[test]
+fn reconciliation_reloads_inputs_between_calls_in_one_process() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    let root = project.path();
+    let selection = resource_control::Selection::default();
+    run(&project, &["fetch"]);
+    target.requests.lock().unwrap().clear();
+    assert_eq!(
+        resource_control::compare(root, &selection).unwrap().len(),
+        1
+    );
+    assert_eq!(resource_control::diff(root, &selection).unwrap().len(), 1);
+    resource_control::pull(root, &selection, None).unwrap();
+    let file = root.join("es/ingest_pipelines/Pipeline.json");
+    let before = std::fs::read(&file).unwrap();
+    let hint = root.join("es/.target.yaml");
+    std::fs::write(&hint, "schema_version: 1\nmetadata: { track: true }\n").unwrap();
+    for error in [
+        resource_control::compare(root, &selection).unwrap_err(),
+        resource_control::diff(root, &selection).unwrap_err(),
+        resource_control::pull(root, &selection, None).unwrap_err(),
+    ] {
+        assert!(
+            error.to_string().contains("structurally invalid"),
+            "{error:#}"
+        );
+    }
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    assert!(target.requests.lock().unwrap().is_empty());
+    std::fs::remove_file(hint).unwrap();
+    // Public callers can still start below the worktree root.
+    let nested = root.join("es/ingest_pipelines");
+    assert_eq!(
+        resource_control::compare(&nested, &selection).unwrap()[0].state,
+        "in_sync"
+    );
+    assert!(
+        resource_control::diff(&nested, &selection)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        resource_control::pull(&nested, &selection, None).unwrap()[0].outcome,
+        "unchanged"
+    );
+}
+
+#[test]
+fn reconciliation_isolates_target_hints_and_reloads_them_between_invocations() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    run(
+        &project,
+        &[
+            "target",
+            "add",
+            "elasticsearch",
+            "other",
+            "--url",
+            &target.url,
+        ],
+    );
+    let first = project.path().join("es/ingest_pipelines/Pipeline.json");
+    let other = project.path().join("other/ingest_pipelines/Pipeline.json");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::copy(&first, &other).unwrap();
+    let hint = project.path().join("other/.target.yaml");
+    let enabled = "schema_version: 1\nmetadata: { track: true }\n";
+    std::fs::write(&hint, enabled).unwrap();
+    run(&project, &["fetch"]);
+    target.requests.lock().unwrap().clear();
+    for command in ["status", "diff"] {
+        assert_eq!(
+            run(&project, &[command])["result"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    let original = std::fs::read(&first).unwrap();
+    std::fs::write(&hint, "schema_version: 1\nmetadata: { track: false }\n").unwrap();
+    for args in [&["status"][..], &["diff"], &["pull", "--yes"]] {
+        let failed = output(&project, args);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success() && stderr.contains("structurally invalid"),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), original);
+        assert_eq!(std::fs::read(&other).unwrap(), original);
+    }
+    std::fs::write(&hint, enabled).unwrap();
+    run(&project, &["pull", "--yes"]);
+    assert!(
+        !std::fs::read_to_string(first)
+            .unwrap()
+            .contains("created_date_millis")
+    );
+    assert!(
+        std::fs::read_to_string(other)
+            .unwrap()
+            .contains("created_date_millis")
+    );
+    assert!(target.requests.lock().unwrap().is_empty());
+}
+
+#[test]
 fn diff_rejects_observed_state_bound_to_different_project_inputs() {
     let target = FakeTarget::start();
     let project = setup(&target);

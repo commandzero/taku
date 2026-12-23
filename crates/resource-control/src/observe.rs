@@ -133,6 +133,28 @@ pub fn binding(
     namespace: Option<&str>,
     resource_type: &str,
 ) -> Result<String> {
+    Ok(binding_with_tracking(
+        root,
+        project,
+        environment,
+        target,
+        app,
+        namespace,
+        resource_type,
+    )?
+    .0)
+}
+
+/// Keep Pull's metadata policy and the bytes used for its binding from the same read.
+pub(crate) fn binding_with_tracking(
+    root: &Path,
+    project: &crate::Project,
+    environment: &str,
+    target: &str,
+    app: &crate::ApplicationDefinition,
+    namespace: Option<&str>,
+    resource_type: &str,
+) -> Result<(String, bool)> {
     let mut digest = Sha256::new();
     // Storage format does not change the remote binding. Keep legacy hashes stable.
     let mut binding_project = project.clone();
@@ -148,7 +170,7 @@ pub fn binding(
     let hints =
         crate::hints::resolve(root, project, environment, target, namespace, resource_type)?;
     digest.update(hints.binding_material(root)?);
-    Ok(hex::encode(digest.finalize()))
+    Ok((hex::encode(digest.finalize()), hints.track))
 }
 pub fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

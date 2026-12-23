@@ -95,7 +95,11 @@ pub fn initialize(
 }
 
 pub fn load_project(root: &Path) -> Result<Project> {
-    let root = git_root(root)?;
+    load_project_at_root(&git_root(root)?)
+}
+
+/// Read fresh Project metadata at a worktree root already resolved by `git_root`.
+pub(crate) fn load_project_at_root(root: &Path) -> Result<Project> {
     if root.join(crate::migration::ACTIVE).try_exists()? {
         bail!("interrupted TOON migration, run taku migrate --to toon --apply to recover");
     }

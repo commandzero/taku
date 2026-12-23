@@ -1,15 +1,13 @@
-use super::{PullResult, check_binding, observation_at};
+use super::{ObservedInventory, PullResult};
 use crate::application::load_installed;
 use crate::canonical::{InventoryEntry, Selection, list_inventory};
 use crate::lifecycle::{DeletionMarker, deletion_markers};
-use crate::observe::{ObservationFile, binding, cache_path, save_observation};
-use crate::project::current_environment;
+use crate::observe::{ObservationFile, binding, save_observation};
+use crate::project::load_project_at_root;
 use crate::resolution::{
-    ResolvedApplication, baseline_from, baseline_path, from_baseline, load_baseline, save_baseline,
+    ResolvedApplication, baseline_from, baseline_path, load_baseline, save_baseline,
 };
-use crate::{
-    ApplicationDefinition, MissingPolicy, Project, TargetBaseline, git_root, load_project,
-};
+use crate::{MissingPolicy, TargetBaseline, git_root};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,62 +25,55 @@ pub fn pull(
 ) -> Result<Vec<PullResult>> {
     let root = git_root(root)?;
     let _paths = crate::project::guard_resource_paths(&root)?;
-    let project = load_project(&root)?;
-    let environment = current_environment(&root, &project, selection.environment.as_deref())?;
-    let context = PullContext {
-        root: &root,
-        project: &project,
-        environment: &environment,
-    };
+    let mut view = ObservedInventory::at_root(root, selection)?;
     let mut plan = PullPlan::default();
-    for item in list_inventory(&root, selection)? {
-        plan.resource(&context, item, missing)?;
+    for item in list_inventory(&view.root, selection)? {
+        plan.resource(&mut view, item, missing)?;
     }
-    for (path, marker) in deletion_markers(&root, selection)? {
-        plan.marker(&context, path, marker)?;
+    for (path, marker) in deletion_markers(&view.root, selection)? {
+        plan.marker(&mut view, path, marker)?;
     }
-    plan.finish()
+    plan.finish(view)
 }
 
-struct PullContext<'a> {
-    root: &'a Path,
-    project: &'a Project,
-    environment: &'a str,
-}
-
-impl PullContext<'_> {
-    fn observe<'a>(
-        &self,
-        observations: &'a mut BTreeMap<PathBuf, ObservationFile>,
-        application: &ApplicationDefinition,
-        (target, namespace, resource_type): (&str, Option<&str>, &str),
-    ) -> Result<&'a mut ObservationFile> {
-        let path = cache_path(
-            self.root,
-            self.environment,
-            target,
-            namespace,
-            resource_type,
-        );
-        let observation = observation_at(observations, &path)?;
-        let expected = binding(
-            self.root,
-            self.project,
-            self.environment,
-            target,
-            application,
-            namespace,
-            resource_type,
+// Re-read inputs once before applying the plan, not once per Resource. A
+// marker-only collection needs its binding but does not require a baseline.
+fn recheck(view: &ObservedInventory) -> Result<()> {
+    let project = load_project_at_root(&view.root)?;
+    let mut applications = BTreeMap::new();
+    for name in view.applications.keys() {
+        let target = project
+            .environments
+            .get(&view.environment)
+            .and_then(|env| env.targets.get(name))
+            .context("Target changed during Pull")?;
+        applications.insert(name, load_installed(&view.root, &target.application)?);
+        if let Some((baseline, _)) = view.resolutions.get(name) {
+            let current = load_baseline(&baseline_path(&view.root, &view.environment, name))?;
+            anyhow::ensure!(&current == baseline, "Target Baseline changed during Pull");
+        }
+    }
+    for bound in view.bindings.values() {
+        let current = binding(
+            &view.root,
+            &project,
+            &view.environment,
+            &bound.target,
+            &applications[&bound.target],
+            bound.namespace.as_deref(),
+            &bound.resource_type,
         )?;
-        check_binding(observation, &expected)?;
-        Ok(observation)
+        anyhow::ensure!(
+            current == bound.expected,
+            "Observed State binding changed during Pull"
+        );
     }
+    Ok(())
 }
 
 #[derive(Default)]
 struct PullPlan {
     reports: Vec<PullResult>,
-    observations: BTreeMap<PathBuf, ObservationFile>,
     resources: Vec<ResourceMutation>,
     markers: Vec<(PathBuf, DeletionMarker)>,
     baselines: BTreeMap<PathBuf, TargetBaseline>,
@@ -92,37 +83,16 @@ struct PullPlan {
 impl PullPlan {
     fn resource(
         &mut self,
-        context: &PullContext<'_>,
+        view: &mut ObservedInventory,
         item: InventoryEntry,
         missing: Option<MissingPolicy>,
     ) -> Result<()> {
-        let target = &context.project.environments[context.environment].targets[&item.target];
-        let application = load_installed(context.root, &target.application)?;
-        let baseline = load_baseline(&baseline_path(
-            context.root,
-            context.environment,
-            &item.target,
-        ))?;
-        let resolved = from_baseline(&application, target, &baseline)?;
-        let resource_type = &resolved.resource_types[&item.resource_type];
-        let observation = context.observe(
-            &mut self.observations,
-            &application,
-            (&item.target, item.namespace.as_deref(), &item.resource_type),
-        )?;
+        let path = view.root.join(&item.path);
+        let (resource_type, observation, metadata_track) = view.resource(&item)?;
         let resource = observation
             .resources
             .get_mut(&item.id)
             .context("selected Resource is absent from Observed State")?;
-        let metadata_track = crate::hints::resolve(
-            context.root,
-            context.project,
-            context.environment,
-            &item.target,
-            item.namespace.as_deref(),
-            &item.resource_type,
-        )?
-        .track;
         let outcome = reconcile_resource(
             &item.value,
             resource_type,
@@ -133,27 +103,24 @@ impl PullPlan {
             },
         )?;
         match &outcome {
-            ResourceOutcome::Pull(value) => self.resources.push((
-                context.root.join(&item.path),
-                Some(value.clone()),
-                resource_type.clone(),
-            )),
-            ResourceOutcome::Delete => {
+            ResourceOutcome::Pull(value) => {
                 self.resources
-                    .push((context.root.join(&item.path), None, resource_type.clone()))
+                    .push((path, Some(value.clone()), resource_type.clone()))
             }
+            ResourceOutcome::Delete => self.resources.push((path, None, resource_type.clone())),
             ResourceOutcome::Conflict(_) => self.has_conflict = true,
             ResourceOutcome::Unchanged | ResourceOutcome::LocalOnly => {}
         }
         if !matches!(outcome, ResourceOutcome::Conflict(_)) {
             resource.requires_pull = false;
+            let baseline = observed_baseline(observation);
             self.baselines.insert(
-                baseline_path(context.root, context.environment, &item.target),
-                observed_baseline(observation),
+                baseline_path(&view.root, &view.environment, &item.target),
+                baseline,
             );
         }
         self.reports.push(report(
-            context.environment,
+            &view.environment,
             (item.target, item.namespace, item.resource_type, item.id),
             outcome.report(),
         ));
@@ -162,21 +129,19 @@ impl PullPlan {
 
     fn marker(
         &mut self,
-        context: &PullContext<'_>,
+        view: &mut ObservedInventory,
         marker_path: PathBuf,
         mut marker: DeletionMarker,
     ) -> Result<()> {
-        let target = &context.project.environments[context.environment].targets[&marker.target];
-        let application = load_installed(context.root, &target.application)?;
-        let observation = context.observe(
-            &mut self.observations,
-            &application,
-            (
-                &marker.target,
-                marker.namespace.as_deref(),
-                &marker.resource_type,
-            ),
+        let (path, _) = view.prepare_collection(
+            &marker.target,
+            marker.namespace.as_deref(),
+            &marker.resource_type,
         )?;
+        let observation = view
+            .observations
+            .get_mut(&path)
+            .context("missing prepared observation")?;
         let resource = observation
             .resources
             .get_mut(&marker.id)
@@ -190,12 +155,13 @@ impl PullPlan {
             outcome = "pulled";
         }
         resource.requires_pull = false;
+        let baseline = observed_baseline(observation);
         self.baselines.insert(
-            baseline_path(context.root, context.environment, &marker.target),
-            observed_baseline(observation),
+            baseline_path(&view.root, &view.environment, &marker.target),
+            baseline,
         );
         self.reports.push(report(
-            context.environment,
+            &view.environment,
             (
                 marker.target,
                 marker.namespace,
@@ -207,7 +173,7 @@ impl PullPlan {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Vec<PullResult>> {
+    fn finish(mut self, view: ObservedInventory) -> Result<Vec<PullResult>> {
         if self.has_conflict {
             for report in self
                 .reports
@@ -218,11 +184,12 @@ impl PullPlan {
             }
             return Ok(self.reports);
         }
+        recheck(&view)?;
         apply(&self.resources)?;
         for (path, marker) in self.markers {
             std::fs::write(path, serde_yaml::to_string(&marker)?)?;
         }
-        for (path, observation) in self.observations {
+        for (path, observation) in view.observations {
             save_observation(&path, &observation)?;
         }
         for (path, baseline) in self.baselines {
@@ -253,5 +220,131 @@ fn report(
         resource_type,
         id,
         outcome: outcome.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolution::resolve_version;
+    use std::fs;
+
+    fn prepared_view() -> Result<(tempfile::TempDir, ObservedInventory, PathBuf)> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root)
+                .status()?
+                .success()
+        );
+        crate::initialize(root, crate::RepositoryLayout::Single, vec!["dev".into()])?;
+        crate::install_applications(root, &["elasticsearch".into()])?;
+        crate::add_target(
+            root,
+            Some("dev"),
+            "elasticsearch",
+            "es",
+            "https://es.example",
+        )?;
+        let mut view = ObservedInventory::new(root, &Selection::default())?;
+        let app = load_installed(root, "elasticsearch")?;
+        let target = &view.project.environments["dev"].targets["es"];
+        let resolved = resolve_version(&app, target, "9.1.0")?;
+        let baseline = baseline_from(&resolved);
+        let path = baseline_path(root, "dev", "es");
+        save_baseline(&path, &baseline)?;
+        view.resolutions
+            .insert("es".into(), (baseline.clone(), resolved));
+        let ty = "ingest_pipelines";
+        let expected = binding(&view.root, &view.project, "dev", "es", &app, None, ty)?;
+        let cache = crate::observe::cache_path(root, "dev", "es", None, ty);
+        let observation = ObservationFile {
+            schema_version: crate::SCHEMA_VERSION,
+            observed_at: chrono::Utc::now(),
+            binding: expected,
+            application_version: baseline.application_version.clone(),
+            catalog_version: baseline.catalog_version.clone(),
+            definitions: baseline.definitions.clone(),
+            identity_pointers: None,
+            resources: BTreeMap::new(),
+        };
+        save_observation(&cache, &observation)?;
+        view.prepare_collection("es", None, ty)?;
+        recheck(&view)?;
+        Ok((temp, view, cache))
+    }
+
+    #[test]
+    fn pull_rechecks_project_and_installed_catalog_before_applying_resources() -> Result<()> {
+        for (file, field, value) in [
+            (
+                ".taku/project.yaml",
+                "max_requests",
+                serde_yaml::Value::from(7),
+            ),
+            (
+                ".taku/applications/elasticsearch/version-9.yaml",
+                "version",
+                serde_yaml::Value::from("9.9.9"),
+            ),
+        ] {
+            let (_temp, view, cache) = prepared_view()?;
+            let path = view.root.join("es/ingest_pipelines/Pipeline.json");
+            fs::create_dir_all(path.parent().unwrap())?;
+            let original = r#"{"id":"pipe-1","name":"Pipeline","processors":[]}"#;
+            fs::write(&path, original)?;
+            let ty = view.resolutions["es"].1.resource_types["ingest_pipelines"].clone();
+            let mut plan = PullPlan::default();
+            plan.resources.push((path.clone(), None, ty));
+            let before = fs::read(&cache)?;
+            let config = view.root.join(file);
+            let mut document: serde_yaml::Value = serde_yaml::from_slice(&fs::read(&config)?)?;
+            document[field] = value;
+            fs::write(config, serde_yaml::to_string(&document)?)?;
+            let error = plan.finish(view).unwrap_err();
+            assert!(
+                error.to_string().contains("binding changed"),
+                "{file}: {error:#}"
+            );
+            assert_eq!(fs::read_to_string(path)?, original);
+            assert_eq!(fs::read(cache)?, before);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pull_rechecks_baseline_and_hint_changes_before_writing_observations() -> Result<()> {
+        let (temp, mut view, cache) = prepared_view()?;
+        let root = temp.path();
+        let path = baseline_path(root, "dev", "es");
+        let mut baseline = load_baseline(&path)?;
+        baseline.application_version = "9.2.0".into();
+        save_baseline(&path, &baseline)?;
+        assert!(
+            recheck(&view)
+                .unwrap_err()
+                .to_string()
+                .contains("Baseline changed")
+        );
+        baseline.application_version = "9.1.0".into();
+        save_baseline(&path, &baseline)?;
+        recheck(&view)?;
+        fs::create_dir_all(root.join("es"))?;
+        fs::write(
+            root.join("es/.target.yaml"),
+            "schema_version: 1\nmetadata: { track: true }\n",
+        )?;
+        let before = fs::read(&cache)?;
+        view.observations
+            .values_mut()
+            .next()
+            .unwrap()
+            .catalog_version = "not-written".into();
+        let error = PullPlan::default().finish(view).unwrap_err();
+        assert!(error.to_string().contains("binding changed"), "{error}");
+        assert_eq!(fs::read(cache)?, before);
+        Ok(())
     }
 }

@@ -4,10 +4,12 @@ pub use pull::pull;
 
 use crate::application::load_installed;
 use crate::canonical::{InventoryEntry, Selection, canonical_bytes, list_inventory, owned_value};
-use crate::observe::{ObservationFile, binding, cache_path, hash, load_observation};
-use crate::project::current_environment;
-use crate::resolution::{baseline_path, from_baseline, load_baseline};
-use crate::{ApplicationDefinition, Project, git_root, load_project};
+use crate::observe::{ObservationFile, binding_with_tracking, cache_path, hash, load_observation};
+use crate::project::{current_environment, load_project_at_root};
+use crate::resolution::{
+    ResolvedApplication, TargetBaseline, baseline_path, from_baseline, load_baseline,
+};
+use crate::{ApplicationDefinition, Project, git_root};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
@@ -145,68 +147,121 @@ impl ObservedItem {
     }
 }
 
+struct CollectionBinding {
+    target: String,
+    namespace: Option<String>,
+    resource_type: String,
+    expected: String,
+    track: bool,
+}
+
+// One invocation and one Environment. Targets sharing an Application can have
+// different baselines and Sensitive Fields; never share a resolution across them.
 struct ObservedInventory {
     root: PathBuf,
     project: Project,
     environment: String,
     applications: BTreeMap<String, ApplicationDefinition>,
-    bindings: BTreeMap<PathBuf, String>,
+    resolutions: BTreeMap<String, (TargetBaseline, ResolvedApplication)>,
+    bindings: BTreeMap<PathBuf, CollectionBinding>,
     observations: BTreeMap<PathBuf, ObservationFile>,
 }
 
 impl ObservedInventory {
     fn new(root: &Path, selection: &Selection) -> Result<Self> {
         let root = git_root(root)?;
-        let project = load_project(&root)?;
+        Self::at_root(root, selection)
+    }
+
+    fn at_root(root: PathBuf, selection: &Selection) -> Result<Self> {
+        let project = load_project_at_root(&root)?;
         let environment = current_environment(&root, &project, selection.environment.as_deref())?;
         Ok(Self {
             root,
             project,
             environment,
             applications: BTreeMap::new(),
+            resolutions: BTreeMap::new(),
             bindings: BTreeMap::new(),
             observations: BTreeMap::new(),
         })
     }
 
-    fn read(&mut self, item: &InventoryEntry, missing: &'static str) -> Result<ObservedItem> {
-        let target = &self.project.environments[&self.environment].targets[&item.target];
-        let application = match self.applications.entry(item.target.clone()) {
+    fn prepare_collection(
+        &mut self,
+        name: &str,
+        namespace: Option<&str>,
+        ty: &str,
+    ) -> Result<(PathBuf, bool)> {
+        let target = &self.project.environments[&self.environment].targets[name];
+        let application = match self.applications.entry(name.to_owned()) {
             Entry::Vacant(entry) => entry.insert(load_installed(&self.root, &target.application)?),
             Entry::Occupied(entry) => entry.into_mut(),
         };
-        let baseline = load_baseline(&baseline_path(&self.root, &self.environment, &item.target))?;
-        let resolved = from_baseline(application, target, &baseline)?;
-        let resource_type = &resolved.resource_types[&item.resource_type];
-        let namespace = item.namespace.as_deref();
-        let path = cache_path(
-            &self.root,
-            &self.environment,
-            &item.target,
-            namespace,
-            &item.resource_type,
-        );
+        let path = cache_path(&self.root, &self.environment, name, namespace, ty);
         let observation = observation_at(&mut self.observations, &path)?;
-        let expected = match self.bindings.entry(path) {
-            Entry::Vacant(entry) => entry.insert(binding(
-                &self.root,
-                &self.project,
-                &self.environment,
-                &item.target,
-                application,
-                namespace,
-                &item.resource_type,
-            )?),
+        let bound = match self.bindings.entry(path.clone()) {
+            Entry::Vacant(entry) => {
+                let (expected, track) = binding_with_tracking(
+                    &self.root,
+                    &self.project,
+                    &self.environment,
+                    name,
+                    application,
+                    namespace,
+                    ty,
+                )?;
+                entry.insert(CollectionBinding {
+                    target: name.to_owned(),
+                    namespace: namespace.map(str::to_owned),
+                    resource_type: ty.to_owned(),
+                    expected,
+                    track,
+                })
+            }
             Entry::Occupied(entry) => entry.into_mut(),
         };
-        check_binding(observation, expected)?;
+        check_binding(observation, &bound.expected)?;
+        Ok((path, bound.track))
+    }
+
+    fn resource(
+        &mut self,
+        item: &InventoryEntry,
+    ) -> Result<(&crate::ResourceType, &mut ObservationFile, bool)> {
+        let (path, track) =
+            self.prepare_collection(&item.target, item.namespace.as_deref(), &item.resource_type)?;
+        if let Entry::Vacant(entry) = self.resolutions.entry(item.target.clone()) {
+            let target = &self.project.environments[&self.environment].targets[&item.target];
+            let application = &self.applications[&item.target];
+            let baseline =
+                load_baseline(&baseline_path(&self.root, &self.environment, &item.target))?;
+            let resolved = from_baseline(application, target, &baseline)?;
+            entry.insert((baseline, resolved));
+        }
+        let ty = self.resolutions[&item.target]
+            .1
+            .resource_types
+            .get(&item.resource_type)
+            .context("Resource Type unavailable in Target Baseline")?;
+        Ok((
+            ty,
+            self.observations
+                .get_mut(&path)
+                .context("missing prepared observation")?,
+            track,
+        ))
+    }
+
+    fn read(&mut self, item: &InventoryEntry, missing: &'static str) -> Result<ObservedItem> {
+        let (ty, observation, _) = self.resource(item)?;
         let resource = observation.resources.get(&item.id).context(missing)?;
         Ok(ObservedItem {
             present: resource.present,
             value: resource
                 .value
                 .as_ref()
-                .map(|value| owned_value(value, &item.value, resource_type.mutation_mode)),
+                .map(|value| owned_value(value, &item.value, ty.mutation_mode)),
             observed_at: observation.observed_at,
         })
     }
