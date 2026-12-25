@@ -24,6 +24,12 @@ pub struct MigrationReport {
     warnings: Vec<String>,
 }
 
+/// Plan a Project-wide TOON migration, applying it only when requested.
+///
+/// # Errors
+///
+/// Returns an error if the Project cannot be inspected, conversion would lose data,
+/// a destination is occupied, or recovery or publication fails.
 pub fn migrate_to_toon(path: &Path, apply: bool) -> Result<MigrationReport> {
     let root = git_root(path)?;
     reject_symlink_components(&root, &root.join(".taku/cache/project.lock"))?;
@@ -56,7 +62,7 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(root: &'a Path, applied: bool) -> Self {
+    const fn new(root: &'a Path, applied: bool) -> Self {
         Self {
             root,
             report: MigrationReport {

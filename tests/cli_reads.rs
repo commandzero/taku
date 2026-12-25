@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use serde_json::{Value, json};
 use std::net::SocketAddr;

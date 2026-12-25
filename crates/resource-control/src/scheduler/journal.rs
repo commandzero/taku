@@ -90,8 +90,14 @@ impl JournalFile {
 }
 
 impl PushJournal {
-    pub(super) fn completed(&self, key: &str) -> bool {
-        self.state.lock().unwrap().completed.contains_key(key)
+    fn state(&self) -> Result<std::sync::MutexGuard<'_, JournalState>> {
+        self.state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Push Journal lock poisoned"))
+    }
+
+    pub(super) fn completed(&self, key: &str) -> Result<bool> {
+        Ok(self.state()?.completed.contains_key(key))
     }
 
     pub(super) fn begin(&self, keys: &[String]) -> Result<()> {
@@ -110,7 +116,7 @@ impl PushJournal {
         change: impl FnOnce(&mut JournalState),
         sync: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state()?;
         let mut updated = state.clone();
         change(&mut updated);
         updated.publish(&self.path)?;

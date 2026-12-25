@@ -28,13 +28,13 @@ cardinality: many
 
 fn metadata_type() -> ResourceType {
     serde_yaml::from_str(
-        r#"
+        r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 metadata: { fields: [/audit/created_by, /updated_at] }
 transformations: [{ kind: extract, pointer: /document }]
 operations: {}
-"#,
+",
     )
     .unwrap()
 }
@@ -57,12 +57,12 @@ fn inbound_metadata_is_removed_only_when_directory_tracking_is_disabled() {
 #[test]
 fn inbound_whole_array_sensitive_fields_preserve_siblings() {
     let mut resource_type: ResourceType = serde_yaml::from_str(
-        r#"
+        r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 sensitive_fields: [/items/0, /items/2, /payload/items/4, /wrapped/item~1key/items/4]
 operations: {}
-"#,
+",
     )
     .unwrap();
     let direct = serde_json::json!({
@@ -108,11 +108,11 @@ operations: {}
 #[test]
 fn outbound_metadata_is_removed_before_resource_and_operation_conversion() {
     let operation: Operation = serde_yaml::from_str(
-        r#"
+        r"
 method: PUT
 path: /items
 transformations: [{ kind: extract, pointer: /payload }]
-"#,
+",
     )
     .unwrap();
     let value = serde_json::json!({
@@ -128,12 +128,12 @@ transformations: [{ kind: extract, pointer: /payload }]
 #[test]
 fn outbound_metadata_removes_array_elements() {
     let resource_type: ResourceType = serde_yaml::from_str(
-        r#"
+        r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 metadata: { fields: [/audit/0, /audit/1] }
 operations: {}
-"#,
+",
     )
     .unwrap();
     let value = serde_json::json!({"id": "one", "audit": ["secret-a", "secret-b", "kept"]});
@@ -153,7 +153,7 @@ fn response_decoding_supports_direct_list_and_keyed_map_shapes() {
     assert_eq!(decoded[0].identity, None);
 
     let list: Operation = serde_yaml::from_str(
-        r#"
+        r"
 method: GET
 path: /items
 cardinality: many
@@ -161,7 +161,7 @@ response:
   collection: list
   identity_pointer: /name
   resource_pointer: /item
-"#,
+",
     )
     .unwrap();
     let decoded = decode_response(
@@ -251,12 +251,12 @@ fn requested_identity_does_not_overwrite_wire_fields() {
 #[test]
 fn path_identity_metadata_and_body_wrapper_are_omitted_from_mutation() {
     let resource_type: ResourceType = serde_yaml::from_str(
-        r#"
+        r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 metadata: { fields: [/version, /modified_date] }
 operations: {}
-"#,
+",
     )
     .unwrap();
     let operation: Operation =
@@ -276,11 +276,11 @@ operations: {}
 #[test]
 fn identity_body_defaults_and_overrides_are_honored() {
     let resource_type: ResourceType = serde_yaml::from_str(
-        r#"
+        r"
 id: { pointer: /identity/id, scope: universal }
 display_name: { strategy: id }
 operations: {}
-"#,
+",
     )
     .unwrap();
     let value = serde_json::json!({"identity": {"id": "one"}, "value": 1});
@@ -378,14 +378,14 @@ fn list_bundles_support_json_ndjson_static_envelopes_and_multipart_carriage() {
         serde_json::json!({"id": "two"}),
     ];
     let json: Operation = serde_yaml::from_str(
-        r#"
+        r"
 method: POST
 path: /items
 cardinality: many
 bundle: {shape: list, format: json}
 body: {items: []}
 body_pointer: /items
-"#,
+",
     )
     .unwrap();
     assert_eq!(
@@ -412,7 +412,7 @@ body_pointer: /items
     );
 
     let multipart: Operation = serde_yaml::from_str(
-        r#"
+        r"
 method: POST
 path: /items
 cardinality: many
@@ -420,7 +420,7 @@ bundle:
   shape: list
   format: ndjson
   multipart: {name: file, filename: items.ndjson, content_type: application/x-ndjson}
-"#,
+",
     )
     .unwrap();
     assert_eq!(

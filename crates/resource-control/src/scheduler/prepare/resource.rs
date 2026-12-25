@@ -19,18 +19,15 @@ use super::super::{PreparedResource, WriteOperationKind, inventory_group, report
 impl Preparation<'_> {
     pub(super) fn resource(&mut self, item: InventoryEntry) -> Result<()> {
         let location = ResourceLocation::for_item(&item);
-        let target = self.scope.target(location.target);
+        let target = self.scope.target(location.target)?;
         let app = load_installed(self.scope.root, &target.application)?;
         let auth = self.scope.auth(target)?;
-        let discovered = match discover(&app, target, &auth) {
-            Ok(discovered) => discovered,
-            Err(_) => {
-                self.fail_resource(&item, "failed", "target_discovery");
-                return Ok(());
-            }
+        let Ok(discovered) = discover(&app, target, &auth) else {
+            self.fail_resource(&item, "failed", "target_discovery");
+            return Ok(());
         };
         let baseline = self.scope.checked_baseline(&location, &discovered)?;
-        let resource_type = discovered.resource_types[&item.resource_type].clone();
+        let resource_type = discovered.resource_type(&item.resource_type)?.clone();
         let metadata_track = self.bind_resource(&location, &item.value)?;
         self.bind_definition(&app, &resource_type, &baseline)?;
         let (observation_path, observation) = self.observation(
@@ -44,16 +41,13 @@ impl Preparation<'_> {
             resource_type: &resource_type,
             auth: &auth,
         };
-        let current = match reading.current(CurrentInput {
+        let Ok(current) = reading.current(&CurrentInput {
             item: &item,
             observation,
             metadata_track,
-        }) {
-            Ok(current) => current,
-            Err(_) => {
-                self.fail_resource(&item, "failed", "targeted_read");
-                return Ok(());
-            }
+        }) else {
+            self.fail_resource(&item, "failed", "targeted_read");
+            return Ok(());
         };
         if is_in_sync(&current, &item, &resource_type) {
             self.plan.reports.push(report(
@@ -223,7 +217,7 @@ struct ResourceRead<'a> {
 }
 
 impl ResourceRead<'_> {
-    fn current(&self, input: CurrentInput<'_>) -> Result<CurrentRemote> {
+    fn current(&self, input: &CurrentInput<'_>) -> Result<CurrentRemote> {
         if self.resource_type.write_intent == WriteIntent::Upsert
             && self.resource_type.concurrency_mode != ConcurrencyMode::Guarded
         {
@@ -264,7 +258,9 @@ impl ResourceRead<'_> {
                 guard: None,
             }),
             RemoteResult::Success(mut values) if values.len() == 1 => {
-                let mut value = values.pop().unwrap();
+                let mut value = values
+                    .pop()
+                    .context("missing Resource in targeted Read response")?;
                 let guard = pointer_string(&value, INTERNAL_GUARD_POINTER);
                 remove_pointer(&mut value, INTERNAL_GUARD_POINTER)?;
                 let guard = guard.or_else(|| Some(hash(&canonical_bytes(&value).ok()?)));

@@ -96,7 +96,7 @@ impl MarkerScan<'_> {
         &self,
         mut visit: impl FnMut(PathBuf, DeletionMarker) -> Result<()>,
     ) -> Result<()> {
-        let targets = &self.project.environments[self.environment].targets;
+        let targets = &self.project.environment(self.environment)?.targets;
         for (name, target) in targets
             .iter()
             .filter(|(name, _)| selected(&self.selection.targets, name))

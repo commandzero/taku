@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
@@ -175,7 +176,7 @@ enum CompletionShell {
 }
 
 impl CompletionShell {
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Bash => "bash",
             Self::Zsh => "zsh",
@@ -410,15 +411,28 @@ struct Envelope<T> {
     result: T,
 }
 
-fn main() {
+fn main() -> ExitCode {
     clap_complete::CompleteEnv::with_factory(completion::command).complete();
-    if let Err(error) = run() {
-        eprintln!("error: {error:#}");
-        std::process::exit(2);
+    match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::from(2)
+        }
     }
 }
 
-fn run() -> Result<()> {
+fn report_exit_code(failed: bool, signal_difference: bool) -> ExitCode {
+    if failed {
+        ExitCode::from(4)
+    } else if signal_difference {
+        ExitCode::from(3)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run() -> Result<ExitCode> {
     let options = Cli::parse();
     let cli = CommandContext {
         project: &options.project,
@@ -444,7 +458,7 @@ fn run() -> Result<()> {
         Commands::Target {
             environment,
             command,
-        } => manage_target(&cli, environment, command)?,
+        } => manage_target(&cli, environment.environment.as_deref(), command)?,
         Commands::Install { from, applications } => {
             let result = install_applications_from(cli.project, &applications, from.as_deref())?;
             cli.report("install", result)?;
@@ -460,18 +474,18 @@ fn run() -> Result<()> {
                 serde_json::json!({"environment": save_context(cli.project, &environment)?});
             cli.report("context set", result)?;
         }
-        Commands::List(args) => list_resources(&cli, args)?,
+        Commands::List(args) => return list_resources(&cli, args),
         Commands::Add { scope, provider } => {
-            let provider = provider_map(&provider);
+            let provider = provider_map(provider);
             cli.exact("add", scope, |scope| {
                 add_remote(cli.project, scope, &provider)
             })?;
         }
         Commands::Remove { scope } => {
-            cli.exact("remove", scope, |scope| remove(cli.project, scope))?
+            cli.exact("remove", scope, |scope| remove(cli.project, scope))?;
         }
         Commands::Forget { scope } => {
-            cli.exact("forget", scope, |scope| forget(cli.project, scope))?
+            cli.exact("forget", scope, |scope| forget(cli.project, scope))?;
         }
         Commands::Promote(args) => promote_resources(&cli, args)?,
         Commands::Validate => {
@@ -479,17 +493,17 @@ fn run() -> Result<()> {
             cli.report("validate", result)?;
         }
         Commands::Completion { shell } => generate_completion(shell)?,
-        Commands::Fetch { scope, provider } => fetch_resources(&cli, scope, provider)?,
-        Commands::Status { scope, check } => resource_status(&cli, scope, check)?,
-        Commands::Diff { scope, exit_code } => resource_diff(&cli, scope, exit_code)?,
+        Commands::Fetch { scope, provider } => return fetch_resources(&cli, scope, provider),
+        Commands::Status { scope, check } => return resource_status(&cli, scope, check),
+        Commands::Diff { scope, exit_code } => return resource_diff(&cli, scope, exit_code),
         Commands::Pull {
             scope,
             yes,
             missing,
-        } => pull_resources(&cli, scope, yes, missing)?,
-        Commands::Push(args) => push_resources(&cli, args)?,
+        } => return pull_resources(&cli, scope, yes, missing),
+        Commands::Push(args) => return push_resources(&cli, args),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 struct CommandContext<'a> {
@@ -584,10 +598,9 @@ fn init_project(
 
 fn manage_target(
     cli: &CommandContext<'_>,
-    environment: SingleEnvironmentArgs,
+    environment: Option<&str>,
     command: Option<TargetCommand>,
 ) -> Result<()> {
-    let environment = environment.environment.as_deref();
     match command {
         Some(TargetCommand::Add(args)) => add_project_target(cli, environment, args),
         Some(TargetCommand::Rename { old, new }) => {
@@ -662,7 +675,7 @@ fn rollback_target_install(path: &Path, error: &anyhow::Error) -> Result<()> {
     Ok(())
 }
 
-fn list_resources(cli: &CommandContext<'_>, args: ListArgs) -> Result<()> {
+fn list_resources(cli: &CommandContext<'_>, args: ListArgs) -> Result<ExitCode> {
     let ListArgs {
         scope,
         provider,
@@ -678,7 +691,7 @@ fn list_resources(cli: &CommandContext<'_>, args: ListArgs) -> Result<()> {
             ScopePolicy::Partial
         },
     )?;
-    let provider = provider_map(&provider);
+    let provider = provider_map(provider);
     if remote {
         return list_remote_resources(cli, &selections, &provider, untracked);
     }
@@ -686,7 +699,8 @@ fn list_resources(cli: &CommandContext<'_>, args: ListArgs) -> Result<()> {
     for selection in &selections {
         result.extend(list_inventory(cli.project, selection)?);
     }
-    cli.report("list", result)
+    cli.report("list", result)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn list_remote_resources(
@@ -694,7 +708,7 @@ fn list_remote_resources(
     selections: &[resource_control::Selection],
     provider: &BTreeMap<String, String>,
     untracked: bool,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let mut result: Vec<serde_json::Value> = Vec::new();
     let mut transformation_conflict = false;
     for selection in selections {
@@ -717,10 +731,7 @@ fn list_remote_resources(
         }
     }
     cli.report("list", result)?;
-    if transformation_conflict {
-        std::process::exit(4);
-    }
-    Ok(())
+    Ok(report_exit_code(transformation_conflict, false))
 }
 
 fn promote_resources(cli: &CommandContext<'_>, args: PromotionArgs) -> Result<()> {
@@ -777,11 +788,11 @@ fn fetch_resources(
     cli: &CommandContext<'_>,
     scope: PartialResourceArgs,
     provider: ProviderArgs,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let selections = scope
         .scope()?
         .selections(cli.project, ScopePolicy::Partial)?;
-    let provider = provider_map(&provider);
+    let provider = provider_map(provider);
     let mut result = Vec::new();
     for selection in &selections {
         result.extend(fetch(cli.project, selection, &provider)?);
@@ -790,17 +801,14 @@ fn fetch_resources(
         .iter()
         .any(|item| item.outcome == "transformation_conflict");
     cli.report("fetch", result)?;
-    if conflicts {
-        std::process::exit(4);
-    }
-    Ok(())
+    Ok(report_exit_code(conflicts, false))
 }
 
 fn resource_status(
     cli: &CommandContext<'_>,
     scope: PartialResourceArgs,
     check: bool,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let selections = scope
         .scope()?
         .selections(cli.project, ScopePolicy::Partial)?;
@@ -811,19 +819,14 @@ fn resource_status(
     let differs = result.iter().any(|item| item.state != "in_sync");
     let conflicts = result.iter().any(|item| item.state.ends_with("conflict"));
     cli.report("status", result)?;
-    if conflicts {
-        std::process::exit(4);
-    } else if check && differs {
-        std::process::exit(3);
-    }
-    Ok(())
+    Ok(report_exit_code(conflicts, check && differs))
 }
 
 fn resource_diff(
     cli: &CommandContext<'_>,
     scope: PartialResourceArgs,
     exit_code: bool,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let selections = scope
         .scope()?
         .selections(cli.project, ScopePolicy::Partial)?;
@@ -834,12 +837,7 @@ fn resource_diff(
     let differs = !result.is_empty();
     let conflicts = result.iter().any(|item| item.state.ends_with("conflict"));
     cli.report("diff", result)?;
-    if conflicts {
-        std::process::exit(4);
-    } else if exit_code && differs {
-        std::process::exit(3);
-    }
-    Ok(())
+    Ok(report_exit_code(conflicts, exit_code && differs))
 }
 
 fn pull_resources(
@@ -847,7 +845,7 @@ fn pull_resources(
     scope: PartialResourceArgs,
     yes: bool,
     missing: Option<MissingArg>,
-) -> Result<()> {
+) -> Result<ExitCode> {
     let selections = scope
         .scope()?
         .selections(cli.project, ScopePolicy::Partial)?;
@@ -863,13 +861,10 @@ fn pull_resources(
     }
     let conflicts = result.iter().any(|item| item.outcome.ends_with("conflict"));
     cli.report("pull", result)?;
-    if conflicts {
-        std::process::exit(4);
-    }
-    Ok(())
+    Ok(report_exit_code(conflicts, false))
 }
 
-fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
+fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<ExitCode> {
     let PushArgs {
         scope,
         provider,
@@ -878,7 +873,7 @@ fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
     let selections = scope
         .scope()?
         .selections(cli.project, ScopePolicy::Partial)?;
-    let provider = provider_map(&provider);
+    let provider = provider_map(provider);
     let interactive = cli.interactive();
     let confirmed = confirm_push(cli.project, &selections, &options, interactive)?;
     let mut result = Vec::new();
@@ -895,10 +890,11 @@ fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
             options.missing.map(Into::into),
             &provider,
         )?;
-        let persistence_failed = reports
-            .iter()
-            .any(|report| report.has_persistence_failure());
-        result.extend(reports);
+        let mut persistence_failed = false;
+        for report in reports {
+            persistence_failed |= report.has_persistence_failure();
+            result.push(report);
+        }
         if persistence_failed {
             break;
         }
@@ -917,10 +913,7 @@ fn push_resources(cli: &CommandContext<'_>, args: PushArgs) -> Result<()> {
         )
     });
     cli.report("push", result)?;
-    if failed {
-        std::process::exit(4);
-    }
-    Ok(())
+    Ok(report_exit_code(failed, false))
 }
 
 fn confirm_push(
@@ -950,8 +943,8 @@ fn confirm_push(
     Ok(true)
 }
 
-fn provider_map(args: &ProviderArgs) -> BTreeMap<String, String> {
-    args.values.iter().cloned().collect()
+fn provider_map(args: ProviderArgs) -> BTreeMap<String, String> {
+    args.values.into_iter().collect()
 }
 fn parse_key_value(value: &str) -> Result<(String, String), String> {
     let Some((key, value)) = value.split_once('=') else {

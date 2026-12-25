@@ -25,17 +25,17 @@ pub(super) fn map_response(
             "remote operation returned HTTP {}",
             status.as_u16()
         ))),
-        other => Ok(remote_failure(other)),
+        other => remote_failure(other),
     }
 }
 
-fn remote_failure(outcome: Outcome) -> RemoteResult {
-    match outcome {
+fn remote_failure(outcome: Outcome) -> Result<RemoteResult> {
+    Ok(match outcome {
         Outcome::NotFound => RemoteResult::NotFound,
         Outcome::Conflict => RemoteResult::Conflict,
         Outcome::Retryable => RemoteResult::Retryable,
-        Outcome::Failure | Outcome::Success => unreachable!("expected a classified remote failure"),
-    }
+        Outcome::Failure | Outcome::Success => bail!("expected a classified remote failure"),
+    })
 }
 
 fn map_success(
@@ -100,7 +100,7 @@ fn handle_missing_extraction(operation: &Operation) -> Result<RemoteResult> {
             "configured response extraction did not match".into(),
         )),
         Some(Outcome::Success) | None => bail!("configured response extraction did not match"),
-        Some(other) => Ok(remote_failure(other)),
+        Some(other) => remote_failure(other),
     }
 }
 
@@ -171,13 +171,12 @@ fn parse_values(bytes: &[u8], format: Option<PayloadFormat>) -> Result<Vec<Value
         .map_err(|_| anyhow!("successful remote response is not UTF-8"))?;
     if format == Some(PayloadFormat::Ndjson) {
         let mut values = Vec::new();
-        for (index, line) in text
-            .lines()
-            .enumerate()
+        for (index, line) in (1..)
+            .zip(text.lines())
             .filter(|(_, line)| !line.trim().is_empty())
         {
             let value = crate::extended_json::decode(line)
-                .map_err(|error| safe_parse_error(&error, Some(index + 1)))?;
+                .map_err(|error| safe_parse_error(&error, Some(index)))?;
             values.push(value);
         }
         Ok(values)
@@ -351,8 +350,8 @@ mod tests {
 
     #[test]
     fn console_input_respects_physical_records() {
-        let body = br####"{/*ignored*/script:"""// keep
-x"""}"####;
+        let body = br#"{/*ignored*/script:"""// keep
+x"""}"#;
         assert_eq!(parse_values(body, None).unwrap()[0]["script"], "// keep\nx");
         let error = parse_values(body, Some(PayloadFormat::Ndjson)).unwrap_err();
         assert!(error.to_string().contains("NDJSON line 1"));
@@ -362,7 +361,7 @@ x"""}"####;
     #[test]
     fn composite_mappings_compare_wire_ids_before_qualifying_them() {
         let rt: crate::ResourceType = serde_yaml::from_str(
-            r#"
+            r"
 id: { pointer: /key, pointers: [/type, /key], scope: universal }
 display_name: {strategy: id}
 operations:
@@ -376,7 +375,7 @@ operations:
     path: /items/{id}
     cardinality: many
     response: { collection: map }
-"#,
+",
         )
         .unwrap();
         let item = json!({"type": "config", "key": "a:b"});
@@ -388,7 +387,7 @@ operations:
                 .unwrap()
                 .pop()
                 .unwrap();
-            super::normalize(decoded, &rt, op, Default::default())
+            super::normalize(decoded, &rt, op, super::OperationInput::default())
         };
         let entries = json!([{"id": "a:b", "item": item}]);
         assert_eq!(normalize(list, entries).unwrap().unwrap(), expected);
@@ -403,12 +402,12 @@ operations:
     #[test]
     fn composite_reads_reject_mismatches_even_for_many_responses() {
         let rt: crate::ResourceType = serde_yaml::from_str(
-            r#"
+            r"
 id: { pointer: /id, pointers: [/type, /id], scope: universal }
 display_name: {strategy: id}
 operations:
   read: { method: POST, path: /export, cardinality: many, skip_unidentified: true }
-"#,
+",
         )
         .unwrap();
         let op = rt.operations.read.as_ref().unwrap();

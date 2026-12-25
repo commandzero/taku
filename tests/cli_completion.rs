@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use resource_control::{CompletionIntent, CompletionQuery, completion_candidates, list_targets};
 use serde_json::Value;
@@ -332,7 +334,7 @@ fn root_help_groups_flat_commands_by_scope() {
         .expect("resource help heading");
     assert!(management_heading < resource_heading);
 
-    let management = &help[management_heading..resource_heading];
+    let management = help.get(management_heading..resource_heading).unwrap();
     for command in [
         "init",
         "app",
@@ -347,7 +349,7 @@ fn root_help_groups_flat_commands_by_scope() {
         assert!(management.contains(&format!("  {command}")), "{command}");
     }
 
-    let resources = &help[resource_heading..];
+    let resources = help.get(resource_heading..).unwrap();
     for command in [
         "list", "add", "remove", "forget", "promote", "fetch", "status", "diff", "pull", "push",
     ] {
@@ -558,7 +560,7 @@ fn project_files(project: &TempDir) -> BTreeMap<String, Vec<u8>> {
             .unwrap()
             .filter_map(Result::ok)
             .collect();
-        entries.sort_by_key(|entry| entry.file_name());
+        entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             if path.file_name().is_some_and(|name| name == ".git") {

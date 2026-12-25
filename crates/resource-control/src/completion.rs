@@ -60,6 +60,12 @@ impl CompletionQuery {
     }
 }
 
+/// Resolve completion candidates for the current command and scope.
+///
+/// # Errors
+///
+/// Returns an error if the scope is incomplete or the requested local or remote
+/// inventory cannot be queried.
 pub fn completion_candidates(query: &CompletionQuery) -> Result<Vec<CompletionCandidate>> {
     let root = git_root(&query.project)?;
     let project = load_project(&root)?;
@@ -100,7 +106,8 @@ pub fn completion_candidates(query: &CompletionQuery) -> Result<Vec<CompletionCa
             .collect(),
         CompletionIntent::Target | CompletionIntent::PromotionTarget => {
             let environment = current_environment(&root, &project, query.environment.as_deref())?;
-            project.environments[&environment]
+            project
+                .environment(&environment)?
                 .targets
                 .iter()
                 .map(|(name, target)| candidate(name, &target.application))
@@ -279,10 +286,7 @@ fn local_resource_type_namespaced(
 ) -> Result<bool> {
     let environment = current_environment(root, project, query.environment.as_deref())?;
     let target_name = query.target.as_deref().context("Target is required")?;
-    let target = project.environments[&environment]
-        .targets
-        .get(target_name)
-        .with_context(|| format!("unknown Target {target_name}"))?;
+    let target = project.target(&environment, target_name)?;
     let application = load_installed(root, &target.application)?;
     let baseline = load_baseline(&baseline_path(root, &environment, target_name)).ok();
     let resolved = for_local_use(&application, target, baseline.as_ref())?;
@@ -303,7 +307,7 @@ fn provider_candidates(
     query: &CompletionQuery,
 ) -> Result<Vec<CompletionCandidate>> {
     let environment = current_environment(root, project, query.environment.as_deref())?;
-    let env = &project.environments[&environment];
+    let env = project.environment(&environment)?;
     let mut fields = BTreeSet::new();
     if let Some(provider) = &env.provider {
         fields.extend(provider.fields.keys().cloned());

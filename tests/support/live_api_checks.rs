@@ -568,7 +568,7 @@ fn body_selected_readback_and_templated_namespace_keep_exact_cli_scope() {
 #[test]
 fn shipped_suites_resolve_their_real_application_configs_without_network() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live");
-    let mut count = 0;
+    let mut checked_suite = false;
     for entry in fs::read_dir(&directory).unwrap() {
         let path = entry.unwrap().path();
         if path
@@ -595,10 +595,10 @@ fn shipped_suites_resolve_their_real_application_configs_without_network() {
                 |name| environment.get(name).cloned(),
             )
             .unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
-            count += 1;
+            checked_suite = true;
         }
     }
-    assert!(count > 0, "no shipped YAML suites checked");
+    assert!(checked_suite, "no shipped YAML suites checked");
 }
 
 #[test]
@@ -647,7 +647,7 @@ fn root_json_and_raw_text_assertions_have_distinct_semantics() {
     assert!(
         assertions_pass(
             &[Assertion::Json {
-                pointer: "".into(),
+                pointer: String::new(),
                 equals: Value::Null
             }],
             "not JSON"
@@ -688,7 +688,7 @@ fn file_replace_requires_one_match_and_root_json_checks_work() {
             &Step::File {
                 path: path.clone(),
                 assertions: vec![Assertion::Json {
-                    pointer: "".into(),
+                    pointer: String::new(),
                     equals: json!({"one": 1}),
                 }],
             },
@@ -753,7 +753,7 @@ fn authorization_and_environment_values_are_redacted_in_valid_json_reports() {
         "taku-live-report",
     )
     .unwrap();
-    suite.redactor.add("token-\"quoted\\value");
+    suite.redactor.add("token-\"quoted\\value").unwrap();
     let path = directory.path().join("report.json");
     suite.save(&path, &json!({
         "output": "Bearer mock-secret-token / mock-secret-token / http://127.0.0.1:1 / token-\"quoted\\value",

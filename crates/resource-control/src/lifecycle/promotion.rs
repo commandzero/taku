@@ -37,7 +37,7 @@ pub(super) fn promote(
         bail!("Single-layout Promotion requires explicit source and destination Projects");
     }
     let destination = current_environment(&root, &project, to_environment)?;
-    let destination_config = &project.environments[&destination];
+    let destination_config = project.environment(&destination)?;
     let source = from_environment
         .or(destination_config.from.as_deref())
         .context("destination Environment has no upstream `from` mapping")?;
@@ -104,6 +104,12 @@ fn require_target<'a>(
         .with_context(|| format!("unknown Target {name} in Environment {environment}"))
 }
 
+/// Promote Resources between Targets in two Single-layout Projects.
+///
+/// # Errors
+///
+/// Returns an error if either Project or the mapping is invalid, the definitions are
+/// incompatible, or copying fails.
 pub fn promote_projects(
     source_root: &Path,
     destination_root: &Path,
@@ -120,13 +126,8 @@ pub fn promote_projects(
     {
         bail!("explicit cross-Project Promotion requires two Single-layout Projects");
     }
-    let source_environment = source_project.environments.keys().next().unwrap().clone();
-    let destination_environment = destination_project
-        .environments
-        .keys()
-        .next()
-        .unwrap()
-        .clone();
+    let source_environment = source_project.single_environment()?;
+    let destination_environment = destination_project.single_environment()?;
     let source = Destination {
         root: &source_root,
         project: &source_project,
@@ -433,7 +434,7 @@ impl Destination<'_> {
 
     fn target_config(&self) -> Result<&TargetConfig> {
         require_target(
-            &self.project.environments[self.environment].targets,
+            &self.project.environment(self.environment)?.targets,
             self.environment,
             self.target,
         )

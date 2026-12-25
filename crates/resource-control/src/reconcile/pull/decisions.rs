@@ -1,7 +1,7 @@
 use crate::canonical::{canonical_bytes, owned_value};
 use crate::observe::{Observation, hash};
 use crate::{MissingPolicy, ResourceType};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 pub(super) enum ResourceOutcome {
@@ -13,7 +13,7 @@ pub(super) enum ResourceOutcome {
 }
 
 impl ResourceOutcome {
-    pub(super) fn report(&self) -> &'static str {
+    pub(super) const fn report(&self) -> &'static str {
         match self {
             Self::Unchanged => "unchanged",
             Self::LocalOnly => "local_only",
@@ -24,6 +24,7 @@ impl ResourceOutcome {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct PullPolicy {
     pub(super) missing: Option<MissingPolicy>,
     pub(super) metadata_track: bool,
@@ -50,7 +51,7 @@ pub(super) fn reconcile_resource(
     Ok(outcome)
 }
 
-fn refresh_desired(
+const fn refresh_desired(
     resource: &Observation,
     outcome: &ResourceOutcome,
     metadata_track: bool,
@@ -73,7 +74,10 @@ fn decide(
     if !resource.present {
         return reconcile_missing(missing);
     }
-    let remote = resource.value.as_ref().unwrap();
+    let remote = resource
+        .value
+        .as_ref()
+        .context("present Resource has no observed value")?;
     let remote_at_current = owned_value(remote, desired, mode);
     let Some(base) = &resource.local_value else {
         return reconcile_by_hash(resource, remote_at_current, current_hash);
@@ -125,4 +129,26 @@ fn reconcile_by_hash(
         return Ok(ResourceOutcome::LocalOnly);
     }
     Ok(ResourceOutcome::Conflict("pull_conflict"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Observation, decide};
+    use serde_json::json;
+
+    #[test]
+    fn present_observation_without_a_value_is_rejected_before_pull() {
+        let mut observation: Observation = serde_json::from_value(json!({
+            "present": true, "local_hash": "original", "path": "resource.json"
+        }))
+        .unwrap();
+        let result = decide(
+            (&json!({}), "new"),
+            crate::MutationMode::Replace,
+            &mut observation,
+            None,
+        );
+        assert!(result.is_err());
+        assert_eq!(observation.local_hash, "original");
+    }
 }

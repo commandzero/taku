@@ -106,7 +106,18 @@ impl PreparedDeletion {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Plan or execute writes and deletions for the selected Resources.
+///
+/// # Errors
+///
+/// Returns an error if policy, preparation, journaling, or scheduling prevents
+/// execution. Inspect the returned reports for individual mutation and persistence
+/// failures.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "The public push API exposes independent dry-run, interaction, confirmation and plan flags. Grouping them would break existing callers."
+)]
 pub fn push(
     root: &Path,
     selection: &Selection,
@@ -133,7 +144,7 @@ pub fn push(
         return Ok(preflight_conflicts);
     }
     let markers = deletion_markers(&root, selection)?;
-    let marker_paths = git_state::marker_paths(&root, &markers);
+    let marker_paths = git_state::marker_paths(&root, &markers)?;
     enforce_git(
         &root,
         &inventory,

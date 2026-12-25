@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use resource_control::{CompletionIntent, CompletionQuery, completion_candidates};
 use serde_json::{Value, json};
@@ -218,8 +220,7 @@ fn mapped_mutation_response_becomes_authoritative_observed_state() {
         serde_json::from_str::<Value>(&mutations[0].body).unwrap(),
         json!({"id": "job-1", "name": "Pending Job", "enabled": true})
     );
-    let mutation_index = requests.iter().position(|r| r.method == "POST").unwrap();
-    assert!(requests[mutation_index + 1..].is_empty());
+    assert_eq!(requests.last().unwrap().method, "POST");
 }
 
 #[test]

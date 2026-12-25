@@ -16,6 +16,12 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// List remote Resources and persist any missing Target Baselines.
+///
+/// # Errors
+///
+/// Returns an error if discovery, Baseline persistence, or a remote List Operation
+/// fails.
 pub fn remote_list(
     root: &Path,
     selection: &Selection,
@@ -26,6 +32,10 @@ pub fn remote_list(
 }
 
 /// Query remote Resources without persisting Baselines or any other Project state.
+///
+/// # Errors
+///
+/// Returns an error if discovery fails or the selected inventory cannot be listed.
 pub fn remote_list_read_only(
     root: &Path,
     selection: &Selection,
@@ -43,7 +53,7 @@ struct ListQuery<'a> {
 }
 
 impl<'a> ListQuery<'a> {
-    fn new(
+    const fn new(
         root: &'a Path,
         selection: &'a Selection,
         untracked_only: bool,
@@ -67,6 +77,11 @@ impl<'a> ListQuery<'a> {
 }
 
 /// Discover the effective listable Resource Types for one Target without persistence.
+///
+/// # Errors
+///
+/// Returns an error if the Target is unknown or its Application cannot be loaded or
+/// discovered.
 pub fn remote_resource_types_read_only(
     root: &Path,
     environment: Option<&str>,
@@ -77,10 +92,7 @@ pub fn remote_resource_types_read_only(
     let project = load_project(&root)?;
     crate::hints::validate_project_placement(&root, &project)?;
     let environment = current_environment(&root, &project, environment)?;
-    let target = project.environments[&environment]
-        .targets
-        .get(target_name)
-        .with_context(|| format!("unknown Target {target_name}"))?;
+    let target = project.target(&environment, target_name)?;
     let app = load_installed(&root, &target.application)?;
     crate::hints::validate_application_tree(&root, &project, &environment, target_name, &app)?;
     let auth = resolve_auth(&root, &project, &environment, target, cli_provider)?;
@@ -147,7 +159,7 @@ struct TargetQuery<'a> {
 
 impl TargetQuery<'_> {
     fn collect(&self, out: &mut Vec<RemoteEntry>) -> Result<()> {
-        let resolved = &self.discovery.resolved[self.name];
+        let resolved = self.discovery.application(self.name)?;
         for (name, resource_type) in resolved.resource_types.iter().filter(|(name, _)| {
             self.selection.types.is_empty() || self.selection.types.contains(name)
         }) {

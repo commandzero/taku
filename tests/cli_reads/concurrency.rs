@@ -48,10 +48,16 @@ struct Requests {
 impl Requests {
     fn reply(&self, path: &str, expected: usize) -> Value {
         if path != LIST {
-            let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            let count = self
+                .active
+                .fetch_add(1, Ordering::SeqCst)
+                .checked_add(1)
+                .unwrap();
             self.peak.fetch_max(count, Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while self.peak.load(Ordering::SeqCst) < expected && Instant::now() < deadline {
+            let start = Instant::now();
+            while self.peak.load(Ordering::SeqCst) < expected
+                && start.elapsed() < Duration::from_secs(2)
+            {
                 thread::sleep(Duration::from_millis(2));
             }
             // Give a later request the chance to finish before the first.

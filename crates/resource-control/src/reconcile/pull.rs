@@ -20,6 +20,12 @@ mod mutations;
 use decisions::{PullPolicy, ResourceOutcome, reconcile_resource};
 use mutations::{ResourceMutation, apply};
 
+/// Apply safe changes from Observed State to local Resources.
+///
+/// # Errors
+///
+/// Returns an error if the inputs or missing-resource policy are invalid or the local
+/// changes cannot be applied.
 pub fn pull(
     root: &Path,
     selection: &Selection,
@@ -96,7 +102,7 @@ impl PullPlan {
         item: InventoryEntry,
         missing: Option<MissingPolicy>,
     ) -> Result<()> {
-        let target = &context.project.environments[context.environment].targets[&item.target];
+        let target = context.project.target(context.environment, &item.target)?;
         let application = load_installed(context.root, &target.application)?;
         let baseline = load_baseline(&baseline_path(
             context.root,
@@ -104,7 +110,7 @@ impl PullPlan {
             &item.target,
         ))?;
         let resolved = from_baseline(&application, target, &baseline)?;
-        let resource_type = &resolved.resource_types[&item.resource_type];
+        let resource_type = resolved.resource_type(&item.resource_type)?;
         let observation = context.observe(
             &mut self.observations,
             &application,
@@ -140,7 +146,7 @@ impl PullPlan {
             )),
             ResourceOutcome::Delete => {
                 self.resources
-                    .push((context.root.join(&item.path), None, resource_type.clone()))
+                    .push((context.root.join(&item.path), None, resource_type.clone()));
             }
             ResourceOutcome::Conflict(_) => self.has_conflict = true,
             ResourceOutcome::Unchanged | ResourceOutcome::LocalOnly => {}
@@ -166,7 +172,9 @@ impl PullPlan {
         marker_path: PathBuf,
         mut marker: DeletionMarker,
     ) -> Result<()> {
-        let target = &context.project.environments[context.environment].targets[&marker.target];
+        let target = context
+            .project
+            .target(context.environment, &marker.target)?;
         let application = load_installed(context.root, &target.application)?;
         let observation = context.observe(
             &mut self.observations,
@@ -181,14 +189,15 @@ impl PullPlan {
             .resources
             .get_mut(&marker.id)
             .context("selected deletion marker is absent from Observed State")?;
-        let mut outcome = "unchanged";
-        if let Some(guard) = &resource.guard
+        let outcome = if let Some(guard) = &resource.guard
             && &marker.guard != guard
         {
             marker.guard.clone_from(guard);
             self.markers.push((marker_path, marker.clone()));
-            outcome = "pulled";
-        }
+            "pulled"
+        } else {
+            "unchanged"
+        };
         resource.requires_pull = false;
         self.baselines.insert(
             baseline_path(context.root, context.environment, &marker.target),

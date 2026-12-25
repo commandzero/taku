@@ -3,6 +3,9 @@ set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=${REPO_ROOT:-$(cd "$script_dir/.." && pwd)}
 cd "$repo_root"
+if [ "${1:-}" = rust-lint ]; then
+  exec bash scripts/rust-lint.sh
+fi
 
 # Modes keep docs-only PRs cheap while sharing exactly the same local commands.
 mode=${1:-all}
@@ -13,7 +16,7 @@ case "$mode" in
     minimum=$(awk -F '"' '/^rust-version = / { print $2 }' Cargo.toml)
     toolchain="$minimum.0"
     ;;
-  *) echo 'Usage: bash scripts/preflight.sh [all|code|docs|msrv]' >&2; exit 2 ;;
+  *) echo 'Usage: bash scripts/preflight.sh [all|rust-lint|code|docs|msrv]' >&2; exit 2 ;;
 esac
 
 if [[ "$mode" != docs ]]; then
@@ -28,7 +31,8 @@ if [[ "$mode" == all || "$mode" == code ]]; then
   for script in scripts/*.sh; do bash -n "$script"; done
   gate_source=${OPENSPEC_GATE_SOURCE:-$repo_root/scripts/openspec-check.rs}
   rustfmt --edition 2024 --check "$gate_source"
-  cargo clippy --workspace --all-targets --locked -- -D warnings
+  bash scripts/rust-lint.sh
+  export CARGO_BUILD_WARNINGS=deny
   cargo test --workspace --locked
   if [[ ${SKIP_GATE_TESTS:-0} != 1 ]]; then
     staging=$(mktemp -d)

@@ -35,7 +35,12 @@ fn export_response(body: &str, extra_objects: &[Value]) -> String {
         objects[2]["sort"] = json!([1]);
     }
     objects.push(json!({"exportedCount":objects.len(), "missingRefCount":0}));
-    objects.iter().map(|value| format!("{value}\n")).collect()
+    let mut response = String::new();
+    for object in objects {
+        response.push_str(&object.to_string());
+        response.push('\n');
+    }
+    response
 }
 
 impl Fake {

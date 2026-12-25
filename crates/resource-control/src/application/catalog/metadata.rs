@@ -20,8 +20,10 @@ pub(super) fn validate_metadata(resource_type: &crate::ResourceType, name: &str)
         if reserved_canonical_pointer(pointer) {
             bail!("Resource Type {name} metadata field {pointer} uses Taku's reserved namespace");
         }
-        if metadata.fields[..index]
+        if metadata
+            .fields
             .iter()
+            .take(index)
             .any(|other| pointers_overlap(pointer, other))
         {
             bail!("Resource Type {name} metadata fields overlap at {pointer}");
@@ -110,7 +112,7 @@ fn valid_extension(extension: &str) -> bool {
     !extension.is_empty() && !extension.starts_with('.') && !extension.contains(['/', '\\'])
 }
 
-fn projection_pointers(frontmatter: &FrontmatterMarkdown) -> [(&'static str, &str); 5] {
+const fn projection_pointers(frontmatter: &FrontmatterMarkdown) -> [(&'static str, &str); 5] {
     [
         ("body_pointer", frontmatter.body_pointer.as_str()),
         (

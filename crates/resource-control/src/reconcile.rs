@@ -81,6 +81,11 @@ impl PushResult {
     }
 }
 
+/// Compare desired Resources with cached Observed State.
+///
+/// # Errors
+///
+/// Returns an error if the inventory or Observed State cannot be loaded or compared.
 pub fn compare(root: &Path, selection: &Selection) -> Result<Vec<Comparison>> {
     let mut view = ObservedInventory::new(root, selection)?;
     let mut result = Vec::new();
@@ -101,12 +106,20 @@ pub fn compare(root: &Path, selection: &Selection) -> Result<Vec<Comparison>> {
             resource_type: item.resource_type,
             id: item.id,
             state: observed.state(equal).into(),
-            observed_age_seconds: (Utc::now() - observed.observed_at).num_seconds().max(0),
+            observed_age_seconds: Utc::now()
+                .signed_duration_since(observed.observed_at)
+                .num_seconds()
+                .max(0),
         });
     }
     Ok(result)
 }
 
+/// Describe differences between desired Resources and cached Observed State.
+///
+/// # Errors
+///
+/// Returns an error if the inventory or Observed State cannot be loaded or compared.
 pub fn diff(root: &Path, selection: &Selection) -> Result<Vec<DiffEntry>> {
     let mut view = ObservedInventory::new(root, selection)?;
     let mut result = Vec::new();
@@ -136,7 +149,7 @@ struct ObservedItem {
 }
 
 impl ObservedItem {
-    fn state(&self, equal: bool) -> &'static str {
+    const fn state(&self, equal: bool) -> &'static str {
         match (self.present, equal) {
             (false, _) => "presence_conflict",
             (true, true) => "in_sync",
@@ -170,14 +183,14 @@ impl ObservedInventory {
     }
 
     fn read(&mut self, item: &InventoryEntry, missing: &'static str) -> Result<ObservedItem> {
-        let target = &self.project.environments[&self.environment].targets[&item.target];
+        let target = self.project.target(&self.environment, &item.target)?;
         let application = match self.applications.entry(item.target.clone()) {
             Entry::Vacant(entry) => entry.insert(load_installed(&self.root, &target.application)?),
             Entry::Occupied(entry) => entry.into_mut(),
         };
         let baseline = load_baseline(&baseline_path(&self.root, &self.environment, &item.target))?;
         let resolved = from_baseline(application, target, &baseline)?;
-        let resource_type = &resolved.resource_types[&item.resource_type];
+        let resource_type = resolved.resource_type(&item.resource_type)?;
         let namespace = item.namespace.as_deref();
         let path = cache_path(
             &self.root,
