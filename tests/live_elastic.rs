@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use reqwest::blocking::Client;
 use reqwest::header::AUTHORIZATION;

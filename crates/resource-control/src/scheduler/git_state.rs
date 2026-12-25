@@ -6,6 +6,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Check the Git state of selected Resources against the effective Push policy.
+///
+/// # Errors
+///
+/// Returns an error if the selection or Git state cannot be inspected or policy blocks
+/// the Push.
 pub fn push_confirmation_required(
     root: &Path,
     selection: &Selection,
@@ -16,7 +22,7 @@ pub fn push_confirmation_required(
     let project = load_project(&root)?;
     let inventory = list_inventory(&root, selection)?;
     let markers = deletion_markers(&root, selection)?;
-    let marker_paths = marker_paths(&root, &markers);
+    let marker_paths = marker_paths(&root, &markers)?;
     let (has_uncommitted, has_untracked) = selected_git_changes(&root, &inventory, &marker_paths)?;
     let uncommitted_policy = uncommitted
         .or(project.push.uncommitted)
@@ -55,6 +61,7 @@ pub(super) fn git_revision(root: &Path) -> Result<String> {
         Ok("unborn".into())
     }
 }
+#[derive(Clone, Copy)]
 pub(super) struct GitPolicyCheck {
     pub(super) uncommitted: Option<GitPolicy>,
     pub(super) untracked: Option<GitPolicy>,
@@ -147,7 +154,7 @@ fn marker_target_dir(root: &Path, path: &str, layout: RepositoryLayout) -> Optio
 }
 
 impl GitPolicyCheck {
-    fn check(&self, kind: &str, present: bool, policy: GitPolicy) -> Result<()> {
+    fn check(self, kind: &str, present: bool, policy: GitPolicy) -> Result<()> {
         if !present {
             return Ok(());
         }
@@ -164,9 +171,12 @@ impl GitPolicyCheck {
     }
 }
 
-pub(super) fn marker_paths(root: &Path, markers: &[(PathBuf, DeletionMarker)]) -> Vec<String> {
+pub(super) fn marker_paths(
+    root: &Path,
+    markers: &[(PathBuf, DeletionMarker)],
+) -> Result<Vec<String>> {
     markers
         .iter()
-        .map(|(path, _)| path.strip_prefix(root).unwrap().display().to_string())
+        .map(|(path, _)| Ok(path.strip_prefix(root)?.display().to_string()))
         .collect()
 }

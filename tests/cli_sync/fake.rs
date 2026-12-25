@@ -34,16 +34,12 @@ impl FakeTarget {
     pub(super) fn with_pipeline(pipeline: Value) -> Self {
         let server = Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
-        let resource = Arc::new(Mutex::new(pipeline));
+        let state = Mutex::new(pipeline);
         let version = Arc::new(Mutex::new(String::from("9.1.0")));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (state, remote_version, captured, stopping) = (
-            resource.clone(),
-            version.clone(),
-            requests.clone(),
-            stop.clone(),
-        );
+        let (remote_version, captured, stopping) =
+            (version.clone(), requests.clone(), stop.clone());
         let thread = thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 let Some(mut request) = server.recv_timeout(Duration::from_millis(50)).unwrap()

@@ -386,12 +386,12 @@ mod operation_shape_validation_tests {
 
     #[test]
     fn rejects_legacy_frame_transformation() {
-        let yaml = r#"
+        let yaml = r"
 method: PUT
 path: /items/{id}
 transformations:
   - { kind: frame, pointer: /item }
-"#;
+";
         assert!(serde_yaml::from_str::<crate::Operation>(yaml).is_err());
     }
 }

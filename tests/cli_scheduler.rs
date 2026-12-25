@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -65,7 +67,7 @@ impl Fake {
             max_active: AtomicUsize::new(0),
             heavy: AtomicUsize::new(0),
             max_heavy: AtomicUsize::new(0),
-            counts: Mutex::new(Default::default()),
+            counts: Mutex::new(std::collections::BTreeMap::new()),
             fail_once: Mutex::new(fail_once.map(str::to_owned)),
             malformed_once: Mutex::new(malformed_once.map(str::to_owned)),
             successful_put_body_once: Mutex::new(None),
@@ -80,7 +82,7 @@ impl Fake {
                     continue;
                 };
                 let m = m.clone();
-                thread::spawn(move || handle(request, m));
+                thread::spawn(move || handle(request, &m));
             }
         });
         Self {
@@ -97,14 +99,15 @@ impl Drop for Fake {
         self.thread.take().unwrap().join().unwrap();
     }
 }
-fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
+fn handle(mut request: tiny_http::Request, metrics: &Metrics) {
     let path = request.url().to_owned();
-    *metrics
-        .counts
-        .lock()
-        .unwrap()
-        .entry(format!("{} {path}", request.method()))
-        .or_default() += 1;
+    {
+        let mut counts = metrics.counts.lock().unwrap();
+        let count = counts
+            .entry(format!("{} {path}", request.method()))
+            .or_default();
+        *count = count.checked_add(1).unwrap();
+    }
     let mut body = String::new();
     request.as_reader().read_to_string(&mut body).unwrap();
     if path == "/" {
@@ -115,18 +118,18 @@ fn handle(mut request: tiny_http::Request, metrics: Arc<Metrics>) {
     }
     match request.method() {
         Method::Put => {
-            obstruct_persistence(&metrics);
-            handle_put(request, &metrics, path, body);
+            obstruct_persistence(metrics);
+            handle_put(request, metrics, &path, body);
         }
         Method::Delete => {
-            obstruct_persistence(&metrics);
+            obstruct_persistence(metrics);
             let fail = take_fault(&metrics.fail_once, &path);
             request
                 .respond(Response::empty(if fail { 400 } else { 204 }))
                 .unwrap();
         }
-        Method::Post => handle_post(request, &metrics, &path, body),
-        _ => handle_read(request, &metrics, &path),
+        Method::Post => handle_post(request, metrics, &path, body),
+        _ => handle_read(request, metrics, &path),
     }
 }
 
@@ -154,17 +157,25 @@ fn handle_post(request: tiny_http::Request, metrics: &Metrics, path: &str, body:
     request.respond(Response::from_string(response)).unwrap();
 }
 
-fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: String, body: String) {
-    let active = metrics.active.fetch_add(1, Ordering::SeqCst) + 1;
+fn handle_put(request: tiny_http::Request, metrics: &Metrics, path: &str, body: String) {
+    let active = metrics
+        .active
+        .fetch_add(1, Ordering::SeqCst)
+        .checked_add(1)
+        .unwrap();
     metrics.max_active.fetch_max(active, Ordering::SeqCst);
     let is_heavy = path.starts_with("/heavy/");
     if is_heavy {
-        let heavy = metrics.heavy.fetch_add(1, Ordering::SeqCst) + 1;
+        let heavy = metrics
+            .heavy
+            .fetch_add(1, Ordering::SeqCst)
+            .checked_add(1)
+            .unwrap();
         metrics.max_heavy.fetch_max(heavy, Ordering::SeqCst);
     }
     thread::sleep(Duration::from_millis(150));
-    let fail = take_fault(&metrics.fail_once, &path);
-    let malformed = take_fault(&metrics.malformed_once, &path);
+    let fail = take_fault(&metrics.fail_once, path);
+    let malformed = take_fault(&metrics.malformed_once, path);
     if is_heavy {
         metrics.heavy.fetch_sub(1, Ordering::SeqCst);
     }

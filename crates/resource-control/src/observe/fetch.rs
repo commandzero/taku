@@ -35,6 +35,12 @@ fn requires_pull_after_configuration_change(
     })
 }
 
+/// Refresh Observed State for selected Resources and Deletion Markers.
+///
+/// # Errors
+///
+/// Returns an error if discovery, inventory, or cache processing fails. Individual read
+/// outcomes are reported per Resource.
 pub fn fetch(
     root: &Path,
     selection: &Selection,
@@ -140,12 +146,12 @@ impl Input<'_> {
             Self::Marker(path, marker) => Ok((
                 hash(marker.guard.as_bytes()),
                 None,
-                path.strip_prefix(root).unwrap().display().to_string(),
+                path.strip_prefix(root)?.display().to_string(),
             )),
         }
     }
 
-    fn read_error(&self) -> &'static str {
+    const fn read_error(&self) -> &'static str {
         match self {
             Self::Resource(_) => "selected Resource Type has no Read Operation",
             Self::Marker(..) => "Deletion Marker Resource Type has no Read Operation",
@@ -192,13 +198,12 @@ impl<'a> Fetched<'a> {
                 None,
             ),
         };
-        let remote = match value {
-            Some(value) => Ok(RemoteResult::Success(vec![value])),
-            None => {
-                let read = RemoteRead::for_input(discovery, &input)?;
-                let _permit = gate.enter(read.operation);
-                read.execute(&input, hints.track)
-            }
+        let remote = if let Some(value) = value {
+            Ok(RemoteResult::Success(vec![value]))
+        } else {
+            let read = RemoteRead::for_input(discovery, &input)?;
+            let _permit = gate.enter(read.operation)?;
+            read.execute(&input, hints.track)
         };
         Ok(Self {
             input,
@@ -216,7 +221,7 @@ impl FetchCache {
             remote,
         } = result;
         let identity = input.identity();
-        let app = &discovery.sessions[identity.target].app;
+        let app = &discovery.session(identity.target)?.app;
         let hint_binding = hash(&hints.binding_material(&discovery.root)?);
         let remote = match remote {
             Ok(remote) => remote,
@@ -234,7 +239,7 @@ impl FetchCache {
             &hint_binding,
             group.binding_changed,
         );
-        group.refresh(&discovery.resolved[identity.target]);
+        group.refresh(discovery.application(identity.target)?);
         let previous = group.file.resources.get(identity.id);
         let (local_hash, local_value, path) =
             input.local_state(&discovery.root, previous, requires_pull)?;
@@ -301,7 +306,7 @@ impl ObservationGroup {
             identity.namespace,
             identity.resource_type,
         )?;
-        let resolved = &discovery.resolved[identity.target];
+        let resolved = discovery.application(identity.target)?;
         let mut file = if path.exists() {
             load_observation(path)?
         } else {
@@ -318,7 +323,7 @@ impl ObservationGroup {
         };
         // A legacy raw ID may itself look like a new composite key. A partial
         // Fetch must never rebind unselected entries from another ID scheme.
-        let pointers = &resolved.resource_types[identity.resource_type].id.pointers;
+        let pointers = &resolved.resource_type(identity.resource_type)?.id.pointers;
         if &file.identity_pointers != pointers {
             file.resources.clear();
             file.identity_pointers.clone_from(pointers);
@@ -367,16 +372,18 @@ struct RemoteRead<'a> {
 impl<'a> RemoteRead<'a> {
     fn for_input(discovery: &'a RemoteDiscovery, input: &Input<'_>) -> Result<Self> {
         let identity = input.identity();
-        let target =
-            &discovery.project.environments[&discovery.environment].targets[identity.target];
-        let resource_type =
-            &discovery.resolved[identity.target].resource_types[identity.resource_type];
+        let target = discovery
+            .project
+            .target(&discovery.environment, identity.target)?;
+        let resource_type = discovery
+            .application(identity.target)?
+            .resource_type(identity.resource_type)?;
         let operation = resource_type
             .operations
             .read
             .as_ref()
             .context(input.read_error())?;
-        let session = &discovery.sessions[identity.target];
+        let session = discovery.session(identity.target)?;
         Ok(Self {
             target,
             app: &session.app,

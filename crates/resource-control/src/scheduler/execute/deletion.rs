@@ -1,6 +1,5 @@
 use super::Executor;
 use super::persistence::MutationOutcome;
-use crate::ConcurrencyClass;
 use crate::reconcile::PushResult;
 use crate::scheduler::storage::sync_parent;
 use crate::scheduler::{PreparedDeletion, deletion_report};
@@ -11,13 +10,12 @@ use std::path::Path;
 
 impl Executor<'_> {
     pub(super) fn delete(&self, task: &PreparedDeletion) -> PushResult {
-        let keys = [task.key()];
-        let outcome = if self.journal.completed(&keys[0]) {
-            "resumed_success"
-        } else if task.remote_absent {
-            self.consume_absent_marker(task, &keys)
-        } else {
-            self.journaled_mutation(&keys, || self.delete_remote(task))
+        let key = task.key();
+        let outcome = match self.journal.completed(&key) {
+            Err(_) => PushResult::JOURNAL_PERSISTENCE_FAILED,
+            Ok(true) => "resumed_success",
+            Ok(false) if task.remote_absent => self.consume_absent_marker(task, &[key]),
+            Ok(false) => self.journaled_mutation(&[key], || self.delete_remote(task)),
         };
         deletion_report(self.environment, &task.marker, outcome)
     }
@@ -51,8 +49,7 @@ impl Executor<'_> {
 
     fn request_deletion(&self, task: &PreparedDeletion) -> Result<RemoteResult> {
         let parameters = task.marker_parameters();
-        let _guard = (task.delete.concurrency == ConcurrencyClass::Serial)
-            .then(|| self.serial.lock().unwrap());
+        let _guard = self.serial_guard(task.delete.concurrency)?;
         execute_retry_safe(
             &task.target,
             &task.app,

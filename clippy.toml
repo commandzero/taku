@@ -1,0 +1,5 @@
+# Test-only exceptions from Tris Oaten's My 2026 Rust Toolkit.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

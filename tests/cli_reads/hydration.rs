@@ -19,7 +19,10 @@ fn configure(project: &TempDir, resource_type: &str, edit: impl FnOnce(&mut serd
 
 fn load(project: &TempDir, path: &str) -> Value {
     let text = fs::read_to_string(project.path().join(path)).unwrap();
-    if path.ends_with(".toon") {
+    if std::path::Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension == "toon")
+    {
         toon_format::decode_strict(&text).unwrap()
     } else {
         serde_yaml::from_str(&text).unwrap()
@@ -172,8 +175,12 @@ fn add_reuses_only_collections_with_multiple_selected_ids() {
         ids: vec!["a".into(), "b".into()],
         ..Default::default()
     };
-    let added =
-        resource_control::add_remote(project.path(), &selection, &Default::default()).unwrap();
+    let added = resource_control::add_remote(
+        project.path(),
+        &selection,
+        &std::collections::BTreeMap::new(),
+    )
+    .unwrap();
     assert_eq!(added.len(), 3);
     assert_eq!(api.paths(), ["/", "/_ilm/policy", LIST, "/_ilm/policy/a"]);
     let policy = load(&project, "es/ilm_policies/a.toon");

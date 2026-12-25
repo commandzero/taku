@@ -169,15 +169,15 @@ pub(super) fn write_bundle(destination: &Path, bundle: &ApplicationBundle) -> Re
     Ok(())
 }
 
-pub(super) fn bundle_checksum(files: &BTreeMap<String, Vec<u8>>) -> String {
+pub(super) fn bundle_checksum(files: &BTreeMap<String, Vec<u8>>) -> Result<String> {
     let mut hasher = Sha256::new();
     for (path, bytes) in files {
-        hasher.update((path.len() as u64).to_be_bytes());
+        hasher.update(u64::try_from(path.len())?.to_be_bytes());
         hasher.update(path.as_bytes());
-        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(u64::try_from(bytes.len())?.to_be_bytes());
         hasher.update(bytes);
     }
-    hex::encode(hasher.finalize())
+    Ok(hex::encode(hasher.finalize()))
 }
 
 pub(super) fn supported_versions(definition: &ApplicationDefinition) -> Vec<String> {

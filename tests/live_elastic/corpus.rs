@@ -49,14 +49,15 @@ fn round_trips_the_complete_esdiag_resource_corpus() {
     );
 }
 fn prepare_corpus(authorization: &str) -> PathBuf {
-    let project = std::env::var_os("TAKU_TEST_PROJECT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
+    let project = std::env::var_os("TAKU_TEST_PROJECT").map_or_else(
+        || {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .unwrap()
                 .join("taku-test-project")
-        });
+        },
+        std::path::PathBuf::from,
+    );
     assert!(
         project.join(".git").exists(),
         "ephemeral test project is missing"

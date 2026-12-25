@@ -34,6 +34,7 @@ pub(super) fn read(
     }
 }
 
+#[derive(Clone, Copy)]
 struct SizedPages<'a> {
     page_parameter: &'a str,
     size_parameter: &'a str,
@@ -82,7 +83,7 @@ fn read_cursor(
     let mut resources = Vec::new();
     let mut cursor = None::<String>;
     let mut seen_cursors = BTreeSet::new();
-    for page in 0..max_pages {
+    for page in 1..=max_pages {
         let mut operation = operation.clone();
         if let Some(value) = &cursor {
             append_query_parameter(
@@ -92,7 +93,7 @@ fn read_cursor(
             );
         }
         let Some(mut values) = fetch(&operation)? else {
-            check_missing_page(&operation, page > 0)?;
+            check_missing_page(&operation, page > 1)?;
             break;
         };
         let next = take_cursor(&mut values)?;
@@ -102,7 +103,7 @@ fn read_cursor(
             bail!("cursor pagination repeated a continuation cursor");
         }
         cursor = Some(next);
-        if page + 1 == max_pages {
+        if page == max_pages {
             bail!("pagination exceeded configured max_pages");
         }
     }

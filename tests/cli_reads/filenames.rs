@@ -217,7 +217,7 @@ fn pending_deletions_reserve_their_id_and_filename_stem() {
 fn configure_projection(project: &TempDir) {
     configure_type(project, "ingest_pipelines", |rt| {
         rt["filesystem"] = serde_yaml::from_str(
-            r#"split: frontmatter_markdown
+            r"split: frontmatter_markdown
 merge: frontmatter_markdown
 frontmatter_markdown:
   document: NOTES.md
@@ -227,7 +227,7 @@ frontmatter_markdown:
     path_pointer: /relativePath
     name_pointer: /name
     content_pointer: /content
-    extension: md"#,
+    extension: md",
         )
         .unwrap();
     });
@@ -242,13 +242,13 @@ fn a_long_projected_name_can_use_the_full_collision_digest() {
     configure_projection(&project);
     let dir = project.path().join("es/ingest_pipelines");
     let digest = "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940";
-    let preferred = format!("{prefix}-{}", &digest[..8]);
+    let preferred = format!("{prefix}-{digest:.8}");
     // Occupy the preferred name and the shorter fallbacks with unrelated Resources.
     for (index, length) in [0, 8, 16, 32].into_iter().enumerate() {
         let stem = if length == 0 {
             preferred.clone()
         } else {
-            format!("{preferred}-{}", &digest[..length])
+            format!("{preferred}-{digest:.length$}")
         };
         let occupied = dir.join(stem);
         fs::create_dir_all(&occupied).unwrap();

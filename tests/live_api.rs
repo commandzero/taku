@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Opt-in, fixture-driven integration checks. Fixtures and application catalogs must be
 //! reviewed: ID/path guardrails are not a security sandbox for arbitrary API semantics.
 //! No live defaults, cleanup, deletion commands, or application-specific behavior.
@@ -259,8 +261,8 @@ fn local_path(project: &Path, relative: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn has_marker(path: &str, body: &Option<Value>, markers: &[&str]) -> bool {
-    let body = body.as_ref().map(Value::to_string).unwrap_or_default();
+fn has_marker(path: &str, body: Option<&Value>, markers: &[&str]) -> bool {
+    let body = body.map(Value::to_string).unwrap_or_default();
     markers
         .iter()
         .any(|marker| path.contains(marker) || body.contains(marker))
@@ -274,7 +276,7 @@ fn validate_case(case: &Case) -> Result<()> {
     ensure!(
         matches!(case.steps.first(), Some(Step::Http {
         method: HttpMethod::Get | HttpMethod::Post, path, body, status: 404, ..
-    }) if has_marker(path, body, &["{{id}}"])),
+    }) if has_marker(path, body.as_ref(), &["{{id}}"])),
         "first step must probe this case's {{{{id}}}} with GET/POST expecting 404"
     );
     ensure!(
@@ -283,7 +285,8 @@ fn validate_case(case: &Case) -> Result<()> {
             .any(|step| matches!(step, Step::Cli { .. })),
         "each case requires at least one scoped CLI step"
     );
-    for (index, step) in case.steps.iter().enumerate() {
+    let mut steps = case.steps.iter().peekable();
+    while let Some(step) = steps.next() {
         match step {
             Step::Http {
                 method,
@@ -295,7 +298,7 @@ fn validate_case(case: &Case) -> Result<()> {
                 ensure!((100..=599).contains(status), "invalid HTTP status");
                 if !matches!(method, HttpMethod::Get) {
                     ensure!(
-                        has_marker(path, body, &["{{id}}", "{{run}}"]),
+                        has_marker(path, body.as_ref(), &["{{id}}", "{{run}}"]),
                         "mutating HTTP step needs {{{{id}}}} or {{{{run}}}} in path/body"
                     );
                 }
@@ -305,9 +308,9 @@ fn validate_case(case: &Case) -> Result<()> {
                 ..
             } => {
                 ensure!(
-                    matches!(case.steps.get(index + 1), Some(Step::Http {
+                    matches!(steps.peek().copied(), Some(Step::Http {
                     method: HttpMethod::Get | HttpMethod::Post, path, body, status: 200..=299, assertions
-                }) if !assertions.is_empty() && has_marker(path, body, &["{{id}}"])),
+                }) if !assertions.is_empty() && has_marker(path, body.as_ref(), &["{{id}}"])),
                     "push must be immediately followed by GET/POST 2xx independent readback with assertions and {{{{id}}}} in path/body"
                 );
             }
@@ -316,7 +319,7 @@ fn validate_case(case: &Case) -> Result<()> {
                 file_path(path)?;
                 ensure!(!old.is_empty(), "replace.old cannot be empty");
             }
-            _ => {}
+            Step::Cli { .. } => {}
         }
     }
     Ok(())
@@ -354,15 +357,20 @@ fn render(value: Value, run: &str, id: &str) -> Result<Value> {
 struct Redactor(Vec<String>);
 
 impl Redactor {
-    fn add(&mut self, value: &str) {
+    fn add(&mut self, value: &str) -> Result<()> {
         if !value.is_empty() {
             self.0.push(value.to_owned());
             // Reports escape JSON strings; also catch secrets returned as JSON strings.
-            let escaped = serde_json::to_string(value).unwrap();
-            self.0.push(escaped[1..escaped.len() - 1].to_owned());
+            let escaped = serde_json::to_string(value)?;
+            let content = escaped
+                .strip_prefix('"')
+                .and_then(|text| text.strip_suffix('"'))
+                .context("serialized secret is not a JSON string")?;
+            self.0.push(content.to_owned());
             self.0.sort_by_key(|value| std::cmp::Reverse(value.len()));
             self.0.dedup();
         }
+        Ok(())
     }
 
     fn redact(&self, text: &str) -> String {
@@ -411,9 +419,12 @@ fn scrub_file(path: &Path, redactor: &Redactor) -> Result<bool> {
             .windows(secret.len())
             .position(|part| part == secret.as_bytes())
         {
-            clean.extend_from_slice(&remainder[..index]);
+            let (prefix, matched) = remainder.split_at(index);
+            clean.extend_from_slice(prefix);
             clean.extend_from_slice(b"[REDACTED]");
-            remainder = &remainder[index + secret.len()..];
+            remainder = matched
+                .strip_prefix(secret.as_bytes())
+                .context("secret match lost")?;
         }
         clean.extend_from_slice(remainder);
         bytes = clean;
@@ -516,7 +527,11 @@ impl Target {
         for entry in fs::read_dir(source.parent().context("application has no directory")?)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("version-") && name.ends_with(".yaml") {
+            if name.starts_with("version-")
+                && Path::new(&name)
+                    .extension()
+                    .is_some_and(|ext| ext == "yaml")
+            {
                 let text = fs::read_to_string(entry.path())?;
                 redactor.check(&text)?;
                 let catalog: resource_control::ResourceTypeCatalog =
@@ -672,9 +687,9 @@ fn validate_step(step: &Step, target: &ReadyTarget) -> Result<()> {
             request_url(&target.url, path)?;
         }
         Step::File { path, .. } | Step::Write { path, .. } | Step::Replace { path, .. } => {
-            file_path(path)?
+            file_path(path)?;
         }
-        _ => {}
+        Step::Cli { .. } => {}
     }
     let assertions = match step {
         Step::Http { assertions, .. }
@@ -744,11 +759,11 @@ impl ReadySuite {
         for target in suite.targets.values() {
             for name in std::iter::once(&target.url_env).chain(target.authorization_env.iter()) {
                 let value = environment_value(name, &env)?;
-                redactor.add(&value);
+                redactor.add(&value)?;
                 if target.authorization_env.as_ref() == Some(name)
                     && let Some((_, token)) = value.split_once(char::is_whitespace)
                 {
-                    redactor.add(token.trim());
+                    redactor.add(token.trim())?;
                 }
                 environment.insert(name.clone(), value);
             }
@@ -906,7 +921,8 @@ impl ReadySuite {
                 let path = local_path(project, path)?;
                 let text = fs::read_to_string(&path)?;
                 ensure!(
-                    text.find(old).is_some() && text.find(old) == text.rfind(old),
+                    text.find(old)
+                        .is_some_and(|first| text.rfind(old) == Some(first)),
                     "replace requires exactly 1 occurrence"
                 );
                 let text = text.replacen(old, new, 1);

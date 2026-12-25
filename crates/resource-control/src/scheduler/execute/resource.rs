@@ -1,5 +1,5 @@
-use super::persistence::{MutationOutcome, replace_observation};
-use super::{Executor, failed_mutation};
+use super::persistence::replace_observation;
+use super::{Executor, write_outcome};
 use crate::canonical::{canonical_bytes, canonical_id, pointer_string, write_canonical_resource};
 use crate::observe::{Observation, hash, load_observation};
 use crate::reconcile::PushResult;
@@ -19,26 +19,24 @@ struct ResourceResponse<'a> {
 impl Executor<'_> {
     pub(super) fn write_one(&self, task: &PreparedResource) -> PushResult {
         let key = task.key();
-        if self.journal.completed(&key) {
-            return task.report(self.environment, "resumed_success");
-        }
-        let outcome = self.journaled_mutation(&[key], || match request(self, task) {
-            Err(error) => MutationOutcome::from_request_error(&error, "transformation_conflict"),
-            Ok(RemoteResult::Success(values)) => self
-                .persist_write(task, values)
-                .map_or(MutationOutcome::PersistenceFailed, |()| {
-                    MutationOutcome::Confirmed("success")
-                }),
-            Ok(failure) => {
-                MutationOutcome::Unconfirmed(failed_mutation(failure, task.operation_kind))
-            }
-        });
+        let outcome = match self.journal.completed(&key) {
+            Err(_) => PushResult::JOURNAL_PERSISTENCE_FAILED,
+            Ok(true) => "resumed_success",
+            Ok(false) => self.journaled_mutation(&[key], || {
+                write_outcome(request(self, task), task.operation_kind, |values| {
+                    self.persist_write(task, values)
+                })
+            }),
+        };
         task.report(self.environment, outcome)
     }
 
     fn persist_write(&self, task: &PreparedResource, mut values: Vec<Value>) -> Result<()> {
         let response = single_response(task, &mut values)?;
-        let _guard = self.persistence.lock().unwrap();
+        let _guard = self
+            .persistence
+            .lock()
+            .map_err(|_| anyhow::anyhow!("observation persistence lock poisoned"))?;
         if task.item.pending {
             self.persist_create(task, response.context("Create did not return a Resource")?)
         } else {

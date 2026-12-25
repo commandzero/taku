@@ -14,7 +14,7 @@ use std::path::PathBuf;
 impl Preparation<'_> {
     pub(super) fn deletion(&mut self, path: PathBuf, marker: DeletionMarker) -> Result<()> {
         let location = ResourceLocation::for_marker(&marker);
-        let target = self.scope.target(location.target);
+        let target = self.scope.target(location.target)?;
         let app = load_installed(self.scope.root, &target.application)?;
         let metadata_track = self.bind_hints(&location)?;
         self.observation(
@@ -23,15 +23,12 @@ impl Preparation<'_> {
             "selected deletion marker is absent from Observed State",
         )?;
         let auth = self.scope.auth(target)?;
-        let discovered = match discover(&app, target, &auth) {
-            Ok(discovered) => discovered,
-            Err(_) => {
-                self.fail_deletion(&marker, "failed");
-                return Ok(());
-            }
+        let Ok(discovered) = discover(&app, target, &auth) else {
+            self.fail_deletion(&marker, "failed");
+            return Ok(());
         };
         let baseline = self.scope.checked_baseline(&location, &discovered)?;
-        let resource_type = discovered.resource_types[&marker.resource_type].clone();
+        let resource_type = discovered.resource_type(&marker.resource_type)?.clone();
         let read = resource_type
             .operations
             .read
@@ -68,7 +65,7 @@ impl Preparation<'_> {
                 self.plan.deletions.push(prepared);
             }
             Ok(DeletionVerification::Conflict) => {
-                self.fail_deletion(&prepared.marker, "deletion_conflict")
+                self.fail_deletion(&prepared.marker, "deletion_conflict");
             }
         }
         Ok(())
@@ -107,10 +104,13 @@ fn verify_deletion(task: &PreparedDeletion) -> Result<DeletionVerification> {
         &task.auth,
     )? {
         RemoteResult::NotFound => Ok(DeletionVerification::Absent),
-        RemoteResult::Success(mut values) if values.len() == 1 => {
-            let token = pointer_string(&values[0], INTERNAL_GUARD_POINTER);
-            remove_pointer(&mut values[0], INTERNAL_GUARD_POINTER)?;
-            let current_guard = token.unwrap_or(hash(&canonical_bytes(&values[0])?));
+        RemoteResult::Success(mut values) => {
+            let [value] = values.as_mut_slice() else {
+                bail!("One Read Operation returned multiple Resources")
+            };
+            let token = pointer_string(value, INTERNAL_GUARD_POINTER);
+            remove_pointer(value, INTERNAL_GUARD_POINTER)?;
+            let current_guard = token.unwrap_or(hash(&canonical_bytes(value)?));
             if current_guard == task.marker.guard {
                 Ok(DeletionVerification::Present)
             } else {
@@ -124,6 +124,5 @@ fn verify_deletion(task: &PreparedDeletion) -> Result<DeletionVerification> {
         RemoteResult::Failure(message) => {
             bail!("Deletion Marker preflight read failed: {message}")
         }
-        RemoteResult::Success(_) => bail!("One Read Operation returned multiple Resources"),
     }
 }

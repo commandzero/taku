@@ -7,8 +7,14 @@ use std::sync::{Mutex, MutexGuard};
 pub(crate) struct ReadGate(Mutex<()>);
 
 impl ReadGate {
-    pub(crate) fn enter(&self, operation: &Operation) -> Option<MutexGuard<'_, ()>> {
-        (operation.concurrency == ConcurrencyClass::Serial).then(|| self.0.lock().unwrap())
+    pub(crate) fn enter(&self, operation: &Operation) -> Result<Option<MutexGuard<'_, ()>>> {
+        (operation.concurrency == ConcurrencyClass::Serial)
+            .then(|| {
+                self.0
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("serial Read lock poisoned"))
+            })
+            .transpose()
     }
 }
 

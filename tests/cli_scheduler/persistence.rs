@@ -294,6 +294,7 @@ fn configure_light_upsert(project: &TempDir, options: &str) {
     run(project, &["fetch"]);
 }
 
+#[derive(Clone, Copy)]
 enum PendingCreate {
     IdentifiedResponse,
     ResourceResponse,

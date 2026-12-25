@@ -22,8 +22,8 @@ impl PluginFake {
         let url = format!("http://{}", server.server_addr());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let installed = Arc::new(AtomicBool::new(false));
-        let (captured, ending, state) = (requests.clone(), stop.clone(), installed.clone());
+        let (captured, ending) = (requests.clone(), stop.clone());
+        let state = AtomicBool::new(false);
         let thread = thread::spawn(move || {
             while !ending.load(Ordering::Relaxed) {
                 let Some(mut request) = server.recv_timeout(Duration::from_millis(50)).unwrap()

@@ -19,8 +19,10 @@ pub(in crate::observe) fn inventory_values(
     let mut values = Vec::with_capacity(inventory.len());
     // Inventory is sorted by Target, Namespace, Resource Type and Resource ID.
     for group in inventory.chunk_by(same_collection) {
-        let first = &group[0];
-        let rt = &discovery.resolved[&first.target].resource_types[&first.resource_type];
+        let first = group.first().context("empty inventory group")?;
+        let rt = discovery
+            .application(&first.target)?
+            .resource_type(&first.resource_type)?;
         let collection = Collection {
             discovery,
             target: &first.target,
@@ -28,7 +30,8 @@ pub(in crate::observe) fn inventory_values(
             rt,
         };
         let hints = Arc::new(collection.hints(first.namespace.as_deref())?);
-        let mut listed = selected_values(&collection, group, hints.track)?;
+        let mut listed =
+            selected_values(&collection, group, first.namespace.as_deref(), hints.track)?;
         for item in group {
             values.push(Hydration {
                 hints: hints.clone(),
@@ -48,6 +51,7 @@ fn same_collection(left: &InventoryEntry, right: &InventoryEntry) -> bool {
 fn selected_values(
     collection: &Collection<'_>,
     group: &[InventoryEntry],
+    namespace: Option<&str>,
     track: bool,
 ) -> Result<BTreeMap<String, Value>> {
     let rt = collection.rt;
@@ -62,7 +66,7 @@ fn selected_values(
     if ids.len() < 2 {
         return Ok(BTreeMap::new());
     }
-    let values = match collection.read(group[0].namespace.as_deref(), track) {
+    let values = match collection.read(namespace, track) {
         Ok(values) => values,
         // Isolate a malformed unrelated entry, or an unavailable bulk endpoint,
         // with targeted Reads. Never accept a partial collection.
@@ -138,9 +142,11 @@ impl Collection<'_> {
         operation: &Operation,
         input: OperationInput<'_>,
     ) -> Result<Option<Vec<Value>>> {
-        let session = &self.discovery.sessions[self.target];
-        let target =
-            &self.discovery.project.environments[&self.discovery.environment].targets[self.target];
+        let session = self.discovery.session(self.target)?;
+        let target = self
+            .discovery
+            .project
+            .target(&self.discovery.environment, self.target)?;
         match execute_retry_safe(
             target,
             &session.app,

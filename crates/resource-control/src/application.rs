@@ -62,6 +62,12 @@ pub fn load_installed(root: &Path, name: &str) -> Result<ApplicationDefinition> 
     Ok(read_bundle_directory(name, &path)?.definition)
 }
 
+/// List embedded, cached, and installed Applications.
+///
+/// # Errors
+///
+/// Returns an error if the worktree or source cache cannot be accessed or an Application
+/// cannot be loaded.
 pub fn list_applications(root: &Path) -> Result<Vec<ApplicationListing>> {
     let root = git_root(root)?;
     read_source_cache(&root, || {
@@ -111,8 +117,7 @@ fn application_listing(
         let source = definition
             .installation
             .as_ref()
-            .map(|i| i.source.clone())
-            .unwrap_or_else(|| "unknown".into());
+            .map_or_else(|| "unknown".into(), |i| i.source.clone());
         (definition, source)
     } else if let Some(definition) = cached_definition {
         (definition, "git".into())
@@ -137,10 +142,22 @@ fn application_listing(
     })
 }
 
+/// Install Applications from the current cache or embedded definitions.
+///
+/// # Errors
+///
+/// Returns an error if a requested Application is unavailable, invalid, or cannot be
+/// installed.
 pub fn install_applications(root: &Path, names: &[String]) -> Result<Vec<InstallResult>> {
     install_applications_from(root, names, None)
 }
 
+/// Install Applications, optionally refreshing the source first.
+///
+/// # Errors
+///
+/// Returns an error if refresh fails or a requested Application cannot be loaded or
+/// installed.
 pub fn install_applications_from(
     root: &Path,
     names: &[String],
@@ -203,7 +220,7 @@ fn prepare_installations<'a>(
             bail!("Application {name} is already installed; use `taku update {name}`");
         }
         let (mut bundle, source, source_identity, revision) = source_candidate(root, name)?;
-        let checksum = bundle_checksum(&bundle.files);
+        let checksum = bundle_checksum(&bundle.files)?;
         bundle.definition.installation = Some(Installation {
             source: source.clone(),
             checksum: checksum.clone(),

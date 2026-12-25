@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use serde_json::{Value, json};
 use std::process::Command as StdCommand;
@@ -287,7 +289,7 @@ fn snapshot_repositories_use_normalized_put_and_delete_operations() {
 #[test]
 fn legacy_index_templates_use_update_and_delete_operations() {
     let response = r#"{"legacy-logs":{"index_patterns":["legacy-*"],"order":1,"settings":{}}}"#;
-    assert_upsert_lifecycle(UpsertExercise {
+    assert_upsert_lifecycle(&UpsertExercise {
         resource_type: "legacy_index_templates",
         id: "legacy-logs",
         list_path: "/_template",
@@ -313,7 +315,7 @@ fn legacy_index_templates_use_update_and_delete_operations() {
 #[test]
 fn role_mappings_use_normalized_upsert_and_delete_operations() {
     let response = r#"{"admins":{"enabled":true,"roles":["viewer"],"rules":{"field":{"username":"*"}},"metadata":{}}}"#;
-    assert_upsert_lifecycle(UpsertExercise {
+    assert_upsert_lifecycle(&UpsertExercise {
         resource_type: "role_mappings",
         id: "admins",
         list_path: "/_security/role_mapping",
@@ -361,7 +363,7 @@ fn slm_policies_drop_execution_metadata_and_write_only_the_policy() {
         "config": {"indices": ["logs-*"]},
         "retention": {"expire_after": "30d"}
     });
-    assert_upsert_lifecycle(UpsertExercise {
+    assert_upsert_lifecycle(&UpsertExercise {
         resource_type: "slm_policies",
         id: "daily",
         list_path: "/_slm/policy",
@@ -370,7 +372,7 @@ fn slm_policies_drop_execution_metadata_and_write_only_the_policy() {
         delete_path: "/_slm/policy/daily",
         list_response: response,
         read_response: response,
-        desired: json!({"id": "daily", "policy": policy.clone()}),
+        desired: json!({"id": "daily", "policy": policy}),
         expected_wire: policy,
     });
 }
@@ -388,7 +390,7 @@ fn ilm_policies_drop_version_metadata_and_write_only_the_policy() {
     let policy = json!({
         "phases": {"delete": {"min_age": "14d", "actions": {"delete": {}}}}
     });
-    assert_upsert_lifecycle(UpsertExercise {
+    assert_upsert_lifecycle(&UpsertExercise {
         resource_type: "ilm_policies",
         id: "logs",
         list_path: "/_ilm/policy",
@@ -397,7 +399,7 @@ fn ilm_policies_drop_version_metadata_and_write_only_the_policy() {
         delete_path: "/_ilm/policy/logs",
         list_response: response,
         read_response: response,
-        desired: json!({"id": "logs", "policy": policy.clone()}),
+        desired: json!({"id": "logs", "policy": policy}),
         expected_wire: policy,
     });
 }
@@ -418,7 +420,7 @@ fn ccr_auto_follow_patterns_drop_active_state_and_write_only_the_pattern() {
         "remote_cluster": "leader",
         "leader_index_patterns": ["logs-prod-*"]
     });
-    assert_upsert_lifecycle(UpsertExercise {
+    assert_upsert_lifecycle(&UpsertExercise {
         resource_type: "ccr_auto_follow_patterns",
         id: "logs",
         list_path: "/_ccr/auto_follow",
@@ -427,7 +429,7 @@ fn ccr_auto_follow_patterns_drop_active_state_and_write_only_the_pattern() {
         delete_path: "/_ccr/auto_follow/logs",
         list_response: response,
         read_response: response,
-        desired: json!({"name": "logs", "pattern": pattern.clone()}),
+        desired: json!({"name": "logs", "pattern": pattern}),
         expected_wire: pattern,
     });
 }
