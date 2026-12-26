@@ -19,6 +19,133 @@ mod sanitization;
 
 use fake::FakeTarget;
 
+fn project_with_neighbor(target: &FakeTarget) -> TempDir {
+    let project = setup(target);
+    run(
+        &project,
+        &[
+            "target",
+            "add",
+            "elasticsearch",
+            "neighbor",
+            "--url",
+            &target.url,
+        ],
+    );
+    std::fs::create_dir_all(project.path().join("neighbor")).unwrap();
+    project
+}
+
+#[test]
+fn placement_scoped_add_ignores_unrelated_bad_hint_but_validate_rejects_it() {
+    let target = FakeTarget::start();
+    let project = project_with_neighbor(&target);
+    let hint = project.path().join("neighbor/.target.yaml");
+    std::fs::write(&hint, "schema_version: 1\nunknown_field: true\n").unwrap();
+    for args in [
+        &["validate"][..],
+        &["fetch", "neighbor", "ingest_pipelines"],
+        &["add", "neighbor", "ingest_pipelines", "pipe-2"],
+    ] {
+        let failed = output(&project, args);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success() && stderr.contains("invalid .target.yaml"),
+            "{stderr}"
+        );
+    }
+    assert!(target.requests.lock().unwrap().is_empty());
+    assert!(
+        !project
+            .path()
+            .join(".taku/baselines/dev/neighbor.yaml")
+            .exists()
+    );
+    assert_eq!(
+        std::fs::read_dir(hint.parent().unwrap()).unwrap().count(),
+        1
+    );
+
+    let directory = project.path().join("es/ingest_pipelines");
+    let existing = directory.join("Pipeline.json");
+    let before = std::fs::read(&existing).unwrap();
+    let add = ["add", "es", "ingest_pipelines", "pipe-2"];
+    run(&project, &add);
+    let adopted = directory.join("Second-pipe-2.toon");
+    let bytes = std::fs::read(&adopted).unwrap();
+    let duplicate = output(&project, &add);
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already managed"));
+    assert_eq!(std::fs::read(existing).unwrap(), before);
+    assert_eq!(std::fs::read(adopted).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 2);
+    assert!(
+        target
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r.method == "GET")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn placement_symlinked_target_root_blocks_adoption_before_requests() {
+    let target = FakeTarget::start();
+    let project = setup(&target);
+    let outside = tempfile::tempdir().unwrap();
+    let root = project.path().join("es");
+    std::fs::rename(&root, outside.path().join("original")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &root).unwrap();
+    for args in [
+        &["validate"][..],
+        &["add", "es", "ingest_pipelines", "pipe-2"],
+    ] {
+        let failed = output(&project, args);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            !failed.status.success() && stderr.contains("symlink"),
+            "{stderr}"
+        );
+    }
+    assert!(target.requests.lock().unwrap().is_empty());
+    assert!(root.is_symlink());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+    assert!(!project.path().join(".taku/baselines/dev/es.yaml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn placement_unreadable_subtree_only_blocks_its_target_and_full_validation() {
+    use std::os::unix::fs::PermissionsExt;
+    let target = FakeTarget::start();
+    let project = project_with_neighbor(&target);
+    let dir = project.path().join("neighbor/private");
+    std::fs::create_dir(&dir).unwrap();
+    let original = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Privileged runners can bypass mode bits. Restore permissions before any assertions.
+    let denied =
+        std::fs::read_dir(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let validation = output(&project, &["validate"]);
+    let selected = output(&project, &["fetch", "neighbor", "ingest_pipelines"]);
+    let before = target.requests.lock().unwrap().len();
+    let unrelated = output(&project, &["fetch", "es", "ingest_pipelines"]);
+    std::fs::set_permissions(&dir, original).unwrap();
+    if denied {
+        assert!(!validation.status.success());
+        assert!(!selected.status.success());
+        assert_eq!(before, 0);
+    }
+    assert!(
+        unrelated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unrelated.stderr)
+    );
+    assert!(target.requests.lock().unwrap().len() > before);
+}
+
 #[test]
 fn changed_application_version_that_selects_a_new_definition_blocks_push_until_pull_reconciles() {
     let target = FakeTarget::start();

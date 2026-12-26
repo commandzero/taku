@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -252,24 +253,15 @@ pub(crate) fn validate_project_placement(root: &Path, project: &crate::Project) 
                 crate::canonical::target_root(root, project, environment, target)
             })
         })
-        .collect::<Vec<_>>();
-    let mut reserved = Vec::new();
-    find_reserved(root, root, &mut reserved)?;
-    for path in reserved {
-        if !target_roots
-            .iter()
-            .any(|target_root| path.starts_with(target_root))
-        {
-            bail!(
-                "reserved hint belongs to an unknown Environment or Target: {}",
-                path.display()
-            );
-        }
-    }
-    Ok(())
+        .collect::<HashSet<_>>();
+    check_unknown_hints(root, root, &target_roots)
 }
 
-fn find_reserved(root: &Path, directory: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+fn check_unknown_hints(
+    root: &Path,
+    directory: &Path,
+    target_roots: &HashSet<PathBuf>,
+) -> Result<()> {
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
@@ -278,11 +270,19 @@ fn find_reserved(root: &Path, directory: &Path, found: &mut Vec<PathBuf>) -> Res
         if directory == root && matches!(name.as_ref(), ".git" | ".taku") {
             continue;
         }
+        // Every descendant of a configured Target already has an owner. The
+        // selected Target's own validator checks hint locations and symlinks.
+        if target_roots.contains(&path) {
+            continue;
+        }
         let metadata = fs::symlink_metadata(&path)?;
         if name == TARGET_HINT_NAME || name == RESOURCE_HINT_NAME {
-            found.push(path);
+            bail!(
+                "reserved hint belongs to an unknown Environment or Target: {}",
+                path.display()
+            );
         } else if metadata.is_dir() && !metadata.file_type().is_symlink() {
-            find_reserved(root, &path, found)?;
+            check_unknown_hints(root, &path, target_roots)?;
         }
     }
     Ok(())
@@ -620,10 +620,8 @@ operations: {}
         );
     }
 
-    #[test]
-    fn hint_beneath_an_unknown_target_is_invalid() {
-        let root = tempfile::tempdir().unwrap();
-        let mut project = project(RepositoryLayout::Single);
+    fn project_with_api(layout: RepositoryLayout) -> Project {
+        let mut project = project(layout);
         project.environments.get_mut("dev").unwrap().targets.insert(
             "api".into(),
             crate::TargetConfig {
@@ -635,6 +633,35 @@ operations: {}
                 sensitive_fields: BTreeMap::new(),
             },
         );
+        project
+    }
+
+    #[test]
+    fn project_walk_stops_at_exact_target_roots_in_both_layouts() {
+        for layout in [RepositoryLayout::Single, RepositoryLayout::Multi] {
+            let root = tempfile::tempdir().unwrap();
+            let project = project_with_api(layout);
+            let api = crate::canonical::target_root(root.path(), &project, "dev", "api");
+            let nested = api.join("space/widgets/projected");
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join(".resource.yaml"), "").unwrap();
+            validate_project_placement(root.path(), &project).unwrap();
+            let error = validate_target_tree(root.path(), &project, "dev", "api", &BTreeMap::new())
+                .unwrap_err();
+            assert!(error.to_string().contains("invalid placement"));
+
+            let unknown = api.with_file_name("api-copy").join("deep/widgets");
+            std::fs::create_dir_all(&unknown).unwrap();
+            std::fs::write(unknown.join(".resource.yaml"), "").unwrap();
+            let error = validate_project_placement(root.path(), &project).unwrap_err();
+            assert!(error.to_string().contains("api-copy"));
+        }
+    }
+
+    #[test]
+    fn hint_beneath_an_unknown_target_is_invalid() {
+        let root = tempfile::tempdir().unwrap();
+        let project = project_with_api(RepositoryLayout::Single);
         std::fs::create_dir_all(root.path().join("typo/widgets")).unwrap();
         std::fs::write(
             root.path().join("typo/widgets/.resource.yaml"),
