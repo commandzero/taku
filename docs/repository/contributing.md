@@ -2,7 +2,7 @@
 type: Guide
 title: Contributing
 description: Local validation, PR conventions, and OpenSpec completion checks.
-generated: { by: openai-codex/gpt-6.2-sol, at: 2026-11-29T07:50:45Z }
+generated: { by: openai-codex/gpt-6.3-astra, at: 2026-12-26T03:03:32Z }
 ---
 
 # Contributing
@@ -25,11 +25,11 @@ Keep the installed tools on PATH, including the Go and Bun global binary directo
 
 The Validate workflow reports all PR checks on the `pull_request` test merge commit. It runs when a PR opens, synchronizes, reopens, becomes ready for review, or is edited. An edit reruns the contract against the latest title, body, and target; it also reruns code checks so the latest run covers a retargeted merge commit and cannot replace a failing code check with a skipped one. GitHub's fork and Dependabot workflow rules apply to the entire PR workflow. [GitHub Actions PR events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)
 
-PR approval follows Agent + Copilot + Author review: the agent validates the implementation, Copilot reviews the current head with findings addressed, and the author decides whether to approve and merge. This includes workflow, toolchain, preflight and contract-helper changes. No independent human reviewer or non-author GitHub `APPROVED` review is required. Agents still need explicit authorization to merge into `main` or publish a release.
+PR approval requires Agent + Codex + Author review. The agent validates the implementation. Codex must review the current PR head on GitHub. Address all actionable findings and obtain a new Codex review after pushing fixes. The author decides whether to approve and merge. This includes workflow, toolchain, preflight and contract-helper changes. No independent human reviewer or non-author GitHub `APPROVED` review is required. Agents still need explicit authorization to merge into `main` or publish a release.
 
-The PR jobs use contents/read permissions, no repository secrets, no shared dependency cache, and checkout without persisted credentials. The contract runs in a separate job and copies the toolchain file and gate scripts from the event's base SHA into runner temporary storage. It accepts the legacy helper names during rollout and fails if required base inputs are missing. An optional base `docs-index.sh` is copied when present. The merge checkout supplies documentation and OpenSpec data. Review changes to the workflow definition and gate helpers through Agent + Copilot + Author review.
+The PR jobs use contents/read permissions, no repository secrets, no shared dependency cache, and checkout without persisted credentials. The contract runs in a separate job and copies the toolchain file and gate scripts from the event's base SHA into runner temporary storage. It accepts the legacy helper names during rollout and fails if required base inputs are missing. An optional base `docs-index.sh` is copied when present. The merge checkout supplies documentation and OpenSpec data.
 
-A PR that updates the gate helpers is still evaluated with its base's helper versions. Complete Agent + Copilot review and run local preflight with the proposed helpers before author approval. Land trusted gate changes separately from dependent release PRs and synchronize those PRs with the updated base. During the migration, an older base can still start its previous `pull_request_target` workflow.
+A PR that updates the gate helpers is still evaluated with its base's helper versions. Before author approval, run local preflight with the proposed helpers and complete agent validation and Codex review. Land trusted gate changes separately from dependent release PRs and synchronize those PRs with the updated base. During the migration, an older base can still start its previous `pull_request_target` workflow.
 
 ## Local equivalents for hosted validation
 
@@ -75,7 +75,7 @@ To replay the PR contract, start in a clean checkout of the candidate integrated
 )
 ```
 
-Use the [native release smoke procedure](releases.md#local-archive-smoke-test) for package and extracted CLI verification. GitHub controls event dispatch, fork-run approvals, check association, Copilot reviews, and Dependabot PR creation. The Cargo and GitHub Actions Dependabot schedules are weekly.
+Use the [native release smoke procedure](releases.md#local-archive-smoke-test) for package and extracted CLI verification. GitHub controls event dispatch, fork-run approvals, check association, and Dependabot PR creation. Local preflight cannot verify a hosted Codex review. The Cargo and GitHub Actions Dependabot schedules are weekly.
 
 Both packages inherit one version and compiler policy. Keep application builds locked. Run the minimum compiler separately; optional feature combinations need new checks if package features are introduced. The library remains reusable, but neither package publishes to a registry today.
 
@@ -113,7 +113,7 @@ BASE_REF=origin/main OPENSPEC_CHANGES=my-change bash scripts/openspec-check.sh
 
 With `BASE_REF`, the gate checks committed HEAD state against the merge base. Without it, local preflight checks working-tree changes against HEAD, including untracked files. `OPENSPEC_CHANGES` adds IDs in either mode. Set `CHECK_ALL_ARCHIVES=1` to check all archives against current specs, useful for this initial adoption but not a permanent gate once later changes supersede old requirements.
 
-After the workflow lands and each context has a successful normal PR run, a repository maintainer can edit the existing `main` protection under GitHub Settings → Branches or the applicable ruleset under Settings → Rules → Rulesets. Add the exact contexts `preflight`, `minimum compiler`, and `PR contract` from the Validate workflow with GitHub Actions as the source. Preserve existing rules and required contexts. Confirm the three checks are attached to the current PR merge commit, including after a title/body edit and on a fork PR. This is a separate settings change. The author must inspect these results and Agent + Copilot review before approving a merge.
+After the workflow lands and each context has a successful normal PR run, a repository maintainer can edit the existing `main` protection under GitHub Settings → Branches or the applicable ruleset under Settings → Rules → Rulesets. Add the exact contexts `preflight`, `minimum compiler`, and `PR contract` from the Validate workflow with GitHub Actions as the source. Preserve existing rules and required contexts. Confirm the three checks are attached to the current PR merge commit, including after a title/body edit and on a fork PR. This is a separate settings change. Before approving a merge, the author must inspect these results, the agent’s validation, and the Codex review of the current PR head.
 
 See [bundle rules](bundle.md) for documentation validation and [release policy](releases.md) for compatibility and distribution.
 
