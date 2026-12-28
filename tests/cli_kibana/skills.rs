@@ -81,7 +81,7 @@ impl SkillFake {
     }
 
     fn set_content(&self, content: &str) {
-        *self.content.lock().unwrap() = content.to_owned();
+        content.clone_into(&mut self.content.lock().unwrap());
     }
 }
 

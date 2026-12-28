@@ -30,7 +30,7 @@ pub(crate) fn inbound(
     for pointer in sensitive_fields.iter().chain(untracked_metadata) {
         resource.omit_field(pointer)?;
     }
-    compact_arrays(&mut resource.value, &resource.omitted);
+    compact_arrays(&mut resource.value, &resource.omitted)?;
     Ok(resource.value)
 }
 
@@ -127,7 +127,10 @@ impl InboundResource {
         if singleton.len() != 1 {
             bail!("Singleton Map input must contain exactly one entry");
         }
-        let (key, document) = singleton.iter().next().unwrap();
+        let (key, document) = singleton
+            .iter()
+            .next()
+            .context("Singleton Map input is empty")?;
         let (key, document) = (key.clone(), document.clone());
         let omitted = self
             .take_omissions(pointer)
@@ -160,29 +163,29 @@ fn document_shape(value: &Value) -> Value {
     }
 }
 
-fn compact_arrays(value: &mut Value, shape: &Value) {
+fn compact_arrays(value: &mut Value, shape: &Value) -> Result<()> {
     match (value, shape) {
         (Value::Object(fields), Value::Object(shapes)) => {
             for (name, field) in fields {
                 if let Some(shape) = shapes.get(name) {
-                    compact_arrays(field, shape);
+                    compact_arrays(field, shape)?;
                 }
             }
         }
         (Value::Array(values), Value::Array(shapes)) => {
-            debug_assert_eq!(values.len(), shapes.len());
-            let mut shapes = shapes.iter();
-            values.retain_mut(|item| {
-                let shape = shapes
-                    .next()
-                    .expect("array and omission shapes have equal length");
-                if *shape == Value::Bool(true) {
-                    return false;
+            if values.len() != shapes.len() {
+                bail!("array and omission shapes have different lengths");
+            }
+            let mut retained = Vec::with_capacity(values.len());
+            for (mut item, shape) in std::mem::take(values).into_iter().zip(shapes) {
+                if shape != &Value::Bool(true) {
+                    compact_arrays(&mut item, shape)?;
+                    retained.push(item);
                 }
-                compact_arrays(item, shape);
-                true
-            });
+            }
+            *values = retained;
         }
         _ => {}
     }
+    Ok(())
 }

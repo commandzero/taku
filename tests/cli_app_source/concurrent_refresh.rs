@@ -177,10 +177,10 @@ fn paused_git_command(project: &Path, sync: &Path) -> Command {
 }
 
 fn wait_for(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let start = Instant::now();
     while !path.exists() {
         assert!(
-            Instant::now() < deadline,
+            start.elapsed() < Duration::from_secs(15),
             "timed out waiting for {}",
             path.display()
         );

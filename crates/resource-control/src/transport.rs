@@ -170,8 +170,7 @@ fn http_request(
 ) -> Result<RequestBuilder> {
     let base_url = auth
         .get("url")
-        .map(|value| value.expose_secret().as_str())
-        .unwrap_or(&target.url);
+        .map_or(target.url.as_str(), |value| value.expose_secret().as_str());
     let url = format!("{}{}", base_url.trim_end_matches('/'), path);
     let client = HTTP_CLIENT
         .as_ref()

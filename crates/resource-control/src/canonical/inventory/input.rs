@@ -48,7 +48,7 @@ impl ResourceInput<'_> {
         check_filename(path)?;
         self.check_sensitive_fields(path, &value)?;
 
-        let relative = path.strip_prefix(self.scope.root).unwrap();
+        let relative = path.strip_prefix(self.scope.root)?;
         let (id, pending) = identify(&mut value, self.resource_type, path, relative)?;
         if !selected(&self.scope.selection.ids, &id) {
             return Ok(None);

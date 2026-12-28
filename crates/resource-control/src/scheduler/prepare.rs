@@ -27,8 +27,8 @@ pub(super) struct PushScope<'a> {
 }
 
 impl PushScope<'_> {
-    fn target(&self, name: &str) -> &TargetConfig {
-        &self.project.environments[self.environment].targets[name]
+    fn target(&self, name: &str) -> Result<&TargetConfig> {
+        self.project.target(self.environment, name)
     }
 
     fn auth(&self, target: &TargetConfig) -> Result<SecretFields> {

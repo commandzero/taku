@@ -20,7 +20,7 @@ struct Fake {
     thread: Option<thread::JoinHandle<()>>,
 }
 
-fn export_response(body: &str) -> String {
+fn export_response(body: &str, extra_objects: &[Value]) -> String {
     let request: Value = serde_json::from_str(body).unwrap();
     let mut objects = vec![
         json!({"id":"9.4.2", "type":"config", "attributes":{}}),
@@ -28,17 +28,27 @@ fn export_response(body: &str) -> String {
         json!({"id":"obj-1", "type":"visualization", "attributes":{"title":"Chart","visState":"{\"a\":1}","yaml":"# keep\nx: 1\n"}}),
         json!({"attributes":{"color":"#48EFCF","description":"Elastic Stack Diagnostics (ESDiag)","name":"ESDiag"},"id":"5e05b9ee-3e49-4efd-8a16-94de208ebb83","references":[],"type":"tag"}),
     ];
+    objects.extend_from_slice(extra_objects);
     if let Some(selected) = request.pointer("/objects/0") {
         objects.retain(|obj| obj["type"] == selected["type"] && obj["id"] == selected["id"]);
     } else {
         objects[2]["sort"] = json!([1]);
     }
     objects.push(json!({"exportedCount":objects.len(), "missingRefCount":0}));
-    objects.iter().map(|value| format!("{value}\n")).collect()
+    let mut response = String::new();
+    for object in objects {
+        response.push_str(&object.to_string());
+        response.push('\n');
+    }
+    response
 }
 
 impl Fake {
     fn start() -> Self {
+        Self::with_saved_objects(Vec::new())
+    }
+
+    fn with_saved_objects(extra_objects: Vec<Value>) -> Self {
         let server = Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -75,7 +85,7 @@ impl Fake {
                     (
                         &Method::Post,
                         "/api/saved_objects/_export" | "/s/esdiag/api/saved_objects/_export",
-                    ) => Response::from_string(export_response(&body)).with_header(
+                    ) => Response::from_string(export_response(&body, &extra_objects)).with_header(
                         Header::from_bytes("content-type", "application/x-ndjson").unwrap(),
                     ),
                     (&Method::Post, path)
@@ -167,6 +177,78 @@ fn kibana_ndjson_is_unbundled_to_canonical_resources_and_rebuilt_only_for_push()
         ],
     );
     assert_ndjson_import(&fake);
+}
+
+#[test]
+fn long_data_view_titles_adopt_and_re_fetch_without_changing_their_paths() {
+    let prefix = format!("logs-{}", "x".repeat(145));
+    let shared = format!(
+        "{prefix}-{}-*,metrics-{}-*",
+        "y".repeat(75),
+        "z".repeat(110)
+    );
+    let views = ["view-a", "view-b"].map(|id| {
+        json!({
+            "id": id, "type": "index-pattern",
+            "attributes": {"title": format!("{shared},extra-{id}-*")}
+        })
+    });
+    let fake = Fake::with_saved_objects(views.to_vec());
+    let project = setup(&fake.url);
+    let command = |command: &str, ids: &[&str]| {
+        let mut args = vec![command, "kb", "saved_objects", "--namespace", "esdiag"];
+        args.extend_from_slice(ids);
+        run(&project, &args)["result"].as_array().unwrap().clone()
+    };
+
+    let ids = ["index-pattern:view-a", "index-pattern:view-b"];
+    let added = command("add", &[ids[0], ids[1], "visualization:obj-1"]);
+    assert_eq!(added.len(), 3);
+    assert!(added.iter().all(|row| row["outcome"] == "added"));
+    assert!(
+        project
+            .path()
+            .join("kb/esdiag/saved_objects/visualization/Chart-obj-1.toon")
+            .is_file()
+    );
+
+    let dir = project.path().join("kb/esdiag/saved_objects/index-pattern");
+    let paths = [
+        dir.join(format!("{prefix}-a51867d2.toon")),
+        dir.join(format!("{prefix}-95eb7a08.toon")),
+    ];
+    let bytes = paths.each_ref().map(|path| std::fs::read(path).unwrap());
+    for ((path, bytes), view) in paths.iter().zip(&bytes).zip(&views) {
+        let local: Value = toon_format::decode_strict(std::str::from_utf8(bytes).unwrap()).unwrap();
+        assert_eq!(local["id"], view["id"]);
+        assert_eq!(local["attributes"]["title"], view["attributes"]["title"]);
+        for component in [
+            path.clone(),
+            path.with_extension("delete.yaml"),
+            path.with_extension("taku.tmp"),
+        ] {
+            assert!(component.file_name().unwrap().to_str().unwrap().len() <= 255);
+        }
+        assert!(!path.with_extension("taku.tmp").exists());
+    }
+    for _ in 0..2 {
+        let fetched = command("fetch", &ids);
+        assert_eq!(fetched.len(), 2);
+        assert!(fetched.iter().all(|row| row["outcome"] == "observed"));
+        let pulled = command("pull", &[ids[0], ids[1], "--yes"]);
+        assert_eq!(pulled.len(), 2);
+        assert!(pulled.iter().all(|row| row["outcome"] == "unchanged"));
+    }
+    assert_eq!(
+        paths.each_ref().map(|path| std::fs::read(path).unwrap()),
+        bytes
+    );
+    let removed = command("remove", &ids);
+    assert_eq!(removed.len(), 2);
+    for path in paths {
+        assert!(!path.exists());
+        assert!(path.with_extension("delete.yaml").is_file());
+    }
 }
 
 fn assert_ndjson_import(fake: &Fake) {

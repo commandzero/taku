@@ -1,5 +1,5 @@
-use super::persistence::{MutationOutcome, replace_observation};
-use super::{Executor, failed_mutation};
+use super::persistence::replace_observation;
+use super::{Executor, write_outcome};
 use crate::observe::load_observation;
 use crate::reconcile::PushResult;
 use crate::scheduler::PreparedResource;
@@ -12,17 +12,24 @@ impl Executor<'_> {
         let mut reports = Vec::new();
         let mut pending = Vec::new();
         for task in tasks {
-            if self.journal.completed(&task.key()) {
-                reports.push(task.report(self.environment, "resumed_success"));
-            } else {
-                pending.push(task);
+            match self.journal.completed(&task.key()) {
+                Ok(true) => reports.push(task.report(self.environment, "resumed_success")),
+                Ok(false) => pending.push(task),
+                Err(_) => reports
+                    .push(task.report(self.environment, PushResult::JOURNAL_PERSISTENCE_FAILED)),
             }
         }
-        if pending.is_empty() {
+        let Some(first) = pending.first() else {
             return reports;
-        }
+        };
         let keys: Vec<_> = pending.iter().map(PreparedResource::key).collect();
-        let outcome = self.journaled_mutation(&keys, || self.batch_outcome(&pending));
+        let outcome = self.journaled_mutation(&keys, || {
+            write_outcome(
+                batch_request(self, first, &pending),
+                first.operation_kind,
+                |_| self.persist_batch(&pending),
+            )
+        });
         reports.extend(
             pending
                 .iter()
@@ -31,24 +38,14 @@ impl Executor<'_> {
         reports
     }
 
-    fn batch_outcome(&self, pending: &[PreparedResource]) -> MutationOutcome {
-        match batch_request(self, pending) {
-            Err(error) => MutationOutcome::from_request_error(&error, "transformation_conflict"),
-            Ok(RemoteResult::Success(_)) if pending.iter().any(|task| task.item.pending) => {
-                MutationOutcome::PersistenceFailed
-            }
-            Ok(RemoteResult::Success(_)) => match self.persist_batch(pending) {
-                Ok(()) => MutationOutcome::Confirmed("success"),
-                Err(_) => MutationOutcome::PersistenceFailed,
-            },
-            Ok(failure) => {
-                MutationOutcome::Unconfirmed(failed_mutation(failure, pending[0].operation_kind))
-            }
-        }
-    }
-
     fn persist_batch(&self, pending: &[PreparedResource]) -> Result<()> {
-        let _guard = self.persistence.lock().unwrap();
+        if pending.iter().any(|task| task.item.pending) {
+            anyhow::bail!("cannot persist server-assigned IDs from a batch response");
+        }
+        let _guard = self
+            .persistence
+            .lock()
+            .map_err(|_| anyhow::anyhow!("observation persistence lock poisoned"))?;
         let mut observations = BTreeMap::new();
         for task in pending {
             let observation = match observations.entry(&task.observation_path) {
@@ -64,7 +61,11 @@ impl Executor<'_> {
     }
 }
 
-fn batch_request(executor: &Executor<'_>, tasks: &[PreparedResource]) -> Result<RemoteResult> {
+fn batch_request(
+    executor: &Executor<'_>,
+    first: &PreparedResource,
+    tasks: &[PreparedResource],
+) -> Result<RemoteResult> {
     let wires = tasks
         .iter()
         .map(|task| outbound(&task.item.value, &task.resource_type, Some(&task.operation)))
@@ -73,7 +74,6 @@ fn batch_request(executor: &Executor<'_>, tasks: &[PreparedResource]) -> Result<
         .iter()
         .map(|task| task.item.id.clone())
         .collect::<Vec<_>>();
-    let first = &tasks[0];
     let input = OperationInput {
         namespace: first.item.namespace.as_deref(),
         context: Some(&first.item.value),

@@ -81,7 +81,7 @@ pub enum ResourceFormat {
 }
 
 impl ResourceFormat {
-    fn is_json(&self) -> bool {
+    const fn is_json(&self) -> bool {
         matches!(self, Self::Json)
     }
 }
@@ -105,7 +105,7 @@ pub struct Project {
 fn is_default_push(value: &PushPolicy) -> bool {
     value == &PushPolicy::default()
 }
-fn default_max_requests() -> usize {
+const fn default_max_requests() -> usize {
     4
 }
 
@@ -324,7 +324,7 @@ pub enum WriteIntent {
     Update,
     Upsert,
 }
-fn default_write_intent() -> WriteIntent {
+const fn default_write_intent() -> WriteIntent {
     WriteIntent::Upsert
 }
 
@@ -334,15 +334,19 @@ pub enum MutationMode {
     Replace,
     Patch,
 }
-fn default_mutation_mode() -> MutationMode {
+const fn default_mutation_mode() -> MutationMode {
     MutationMode::Replace
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
 
-fn is_true(value: &bool) -> bool {
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde calls skip_serializing_if with a reference to the field."
+)]
+const fn is_true(value: &bool) -> bool {
     *value
 }
 
@@ -423,6 +427,7 @@ pub struct Operation {
 }
 
 impl Operation {
+    #[must_use]
     pub fn includes_identity_in_body(&self) -> bool {
         self.identity_in_body.unwrap_or_else(|| {
             !self.path.contains("{id}")
@@ -452,11 +457,13 @@ pub enum ResponseDefinition {
 }
 
 impl ResponseDefinition {
-    pub fn consumes_body(&self) -> bool {
+    #[must_use]
+    pub const fn consumes_body(&self) -> bool {
         !matches!(self, Self::Kind(ResponseKind::Status))
     }
 
-    pub fn mapping(&self) -> Option<&ResponseMapping> {
+    #[must_use]
+    pub const fn mapping(&self) -> Option<&ResponseMapping> {
         match self {
             Self::Mapping(mapping) => Some(mapping),
             Self::Kind(_) => None,
@@ -471,7 +478,11 @@ pub enum ResponseKind {
     Resource,
 }
 
-fn is_default_response(response: &Option<ResponseDefinition>) -> bool {
+#[allow(
+    clippy::ref_option,
+    reason = "Serde calls skip_serializing_if with a reference to the field."
+)]
+const fn is_default_response(response: &Option<ResponseDefinition>) -> bool {
     matches!(
         response,
         None | Some(ResponseDefinition::Kind(ResponseKind::Status))
@@ -514,6 +525,10 @@ pub enum Cardinality {
 }
 
 impl Cardinality {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde calls skip_serializing_if with a reference to the field."
+    )]
     fn is_one(&self) -> bool {
         *self == Self::One
     }
@@ -561,7 +576,7 @@ mod configuration_tests {
     #[test]
     fn parses_explicit_multipart_bundle_and_query() {
         let operation: Operation = serde_yaml::from_str(
-            r#"
+            r"
 method: POST
 path: /import
 cardinality: many
@@ -573,7 +588,7 @@ bundle:
     name: file
     filename: saved_objects.ndjson
     content_type: application/x-ndjson
-"#,
+",
         )
         .unwrap();
 
@@ -733,24 +748,24 @@ bundle:
 
     #[test]
     fn requires_an_application_definition_version() {
-        let yaml = r#"
+        let yaml = r"
 schema_version: 1
 application: { name: example }
 target_profile: {}
 version_endpoints: []
-"#;
+";
         assert!(serde_yaml::from_str::<ApplicationDefinition>(yaml).is_err());
     }
 
     #[test]
     fn resource_type_metadata_round_trips_without_repository_policy() {
-        let yaml = r#"
+        let yaml = r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 metadata:
   fields: [/created_by, /updated_at]
 operations: {}
-"#;
+";
 
         let resource_type: ResourceType = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(
@@ -772,14 +787,14 @@ operations: {}
 
     #[test]
     fn application_definition_rejects_repository_metadata_policy() {
-        let yaml = r#"
+        let yaml = r"
 schema_version: 1
 version: 1.0.0
 application: { name: example }
 target_profile: {}
 version_endpoints: []
 metadata: { track: true }
-"#;
+";
 
         assert!(serde_yaml::from_str::<ApplicationDefinition>(yaml).is_err());
     }
@@ -820,6 +835,10 @@ pub enum ConcurrencyClass {
 }
 
 impl ConcurrencyClass {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Serde calls skip_serializing_if with a reference to the field."
+    )]
     fn is_parallel(&self) -> bool {
         *self == Self::Parallel
     }

@@ -19,6 +19,12 @@ struct SourceMetadata {
     revision: String,
 }
 
+/// Refresh the cached Application source.
+///
+/// # Errors
+///
+/// Returns an error if the source cannot be cloned, validated, or published to the
+/// Project cache.
 pub fn refresh_source(root: &Path, from: Option<&str>) -> Result<RefreshResult> {
     let root = git_root(root)?;
     let (_lock, result) = refresh_and_lock(&root, from)?;
@@ -166,7 +172,7 @@ fn stage_source_config(path: &Path, mut project: Project, location: &str) -> Res
         .permissions(fs::metadata(path)?.permissions())
         .tempfile_in(
             path.parent()
-                .expect("Project metadata has a parent directory"),
+                .context("Project metadata has no parent directory")?,
         )?;
     serde_yaml::to_writer(staged.as_file_mut(), &project)
         .context("failed to stage Project metadata")?;
@@ -220,7 +226,10 @@ pub(super) fn load_application_from_git_source(
     location: &str,
     name: &str,
 ) -> Result<Option<ApplicationCandidate>> {
-    let suffix = &hex::encode(Sha256::digest(format!("{location}\0{name}").as_bytes()))[..12];
+    let suffix: String = hex::encode(Sha256::digest(format!("{location}\0{name}").as_bytes()))
+        .chars()
+        .take(12)
+        .collect();
     let temporary = root.join(".taku/cache").join(format!(
         "application-update.next-{}-{suffix}",
         std::process::id()

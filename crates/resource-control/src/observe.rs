@@ -85,6 +85,7 @@ pub struct Observation {
     pub hint_binding: Option<String>,
 }
 
+#[must_use]
 pub fn is_transformation_conflict(error: &anyhow::Error) -> bool {
     error
         .chain()

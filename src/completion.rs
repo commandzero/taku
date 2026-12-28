@@ -177,11 +177,12 @@ struct Context {
 impl Context {
     fn from_process() -> Self {
         let all: Vec<String> = std::env::args().collect();
-        let start = all
-            .iter()
-            .position(|word| word == "--")
-            .map_or(1, |index| index + 1);
-        Self::from_words(&all[start..])
+        let mut words = all.iter();
+        if !words.any(|word| word == "--") {
+            words = all.iter();
+            words.next();
+        }
+        Self::from_words(words.as_slice())
     }
 
     fn from_words(words: &[String]) -> Self {
@@ -209,10 +210,9 @@ impl Context {
             "push",
             "completion",
         ];
-        let mut index = 0;
+        let mut words = words.iter();
         let mut positional_only = false;
-        while index < words.len() {
-            let word = &words[index];
+        while let Some(word) = words.next() {
             if positional_only {
                 context.positionals.push(word.clone());
             } else if word == "--" {
@@ -220,60 +220,48 @@ impl Context {
             } else if let Some(value) = word.strip_prefix("--project=") {
                 context.project = PathBuf::from(value);
             } else if word == "--project" {
-                index += 1;
-                if let Some(value) = words.get(index) {
+                if let Some(value) = words.next() {
                     context.project = PathBuf::from(value);
                 }
             } else if let Some(value) = option_value(word, "environment") {
                 context.environment = Some(value);
             } else if word == "--environment" {
-                index += 1;
-                context.environment = words.get(index).cloned();
+                context.environment = words.next().cloned();
             } else if let Some(value) = option_value(word, "from") {
                 context.from_environment = Some(value);
             } else if word == "--from" {
-                index += 1;
-                context.from_environment = words.get(index).cloned();
+                context.from_environment = words.next().cloned();
             } else if let Some(value) = option_value(word, "to") {
                 context.to_environment = Some(value);
             } else if word == "--to" {
-                index += 1;
-                context.to_environment = words.get(index).cloned();
+                context.to_environment = words.next().cloned();
             } else if let Some(value) = option_value(word, "from-project") {
                 context.from_project = Some(PathBuf::from(value));
             } else if word == "--from-project" {
-                index += 1;
-                context.from_project = words.get(index).map(PathBuf::from);
+                context.from_project = words.next().map(PathBuf::from);
             } else if let Some(value) = option_value(word, "to-project") {
                 context.to_project = Some(PathBuf::from(value));
             } else if word == "--to-project" {
-                index += 1;
-                context.to_project = words.get(index).map(PathBuf::from);
+                context.to_project = words.next().map(PathBuf::from);
             } else if let Some(value) = option_value(word, "namespace") {
                 context.namespace = Some(value);
             } else if word == "--namespace" {
-                index += 1;
-                context.namespace = words.get(index).cloned();
+                context.namespace = words.next().cloned();
             } else if let Some(value) = option_value(word, "set") {
                 insert_provider(&mut context.provider, &value);
             } else if word == "--set" {
-                index += 1;
-                if let Some(value) = words.get(index) {
+                if let Some(value) = words.next() {
                     insert_provider(&mut context.provider, value);
                 }
             } else if word == "--all-environments" {
                 context.all_environments = true;
             } else if word == "--remote" {
                 context.remote = true;
-            } else if word == "--untracked" {
-                if context.command.as_deref() == Some("list") {
-                    context.untracked = true;
-                } else {
-                    index += 1;
-                }
+            } else if word == "--untracked" && context.command.as_deref() == Some("list") {
+                context.untracked = true;
             } else if word.starts_with('-') {
                 if option_takes_value(word) && !word.contains('=') {
-                    index += 1;
+                    words.next();
                 }
             } else if context.command.is_none() && commands.contains(&word.as_str()) {
                 context.command = Some(word.clone());
@@ -286,7 +274,6 @@ impl Context {
             } else if context.command.is_some() {
                 context.positionals.push(word.clone());
             }
-            index += 1;
         }
         context
     }
@@ -311,6 +298,7 @@ fn option_takes_value(word: &str) -> bool {
             | "--url"
             | "--missing"
             | "--uncommitted"
+            | "--untracked"
     )
 }
 
@@ -344,4 +332,36 @@ pub fn command() -> Command {
             _ => arg,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Context;
+
+    #[test]
+    fn consumes_option_values_only_before_the_positional_separator() {
+        let args = [
+            "push",
+            "--untracked",
+            "allow",
+            "--environment",
+            "dev",
+            "server",
+            "jobs",
+            "--",
+            "--set",
+            "literal",
+        ]
+        .map(String::from);
+        let context = Context::from_words(&args);
+        assert_eq!(context.environment.as_deref(), Some("dev"));
+        assert_eq!(context.positionals, ["server", "jobs", "--set", "literal"]);
+        assert!(context.provider.is_empty());
+
+        let args = ["list", "--untracked", "server", "--environment"].map(String::from);
+        let context = Context::from_words(&args);
+        assert!(context.untracked);
+        assert_eq!(context.positionals, ["server"]);
+        assert_eq!(context.environment, None);
+    }
 }

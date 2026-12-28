@@ -29,7 +29,7 @@ pub(crate) fn target_root(
 }
 
 pub(super) fn resource_directory_in_namespace(
-    target_root: PathBuf,
+    target_root: &Path,
     namespace: Option<&str>,
     resource_type: &str,
 ) -> PathBuf {
@@ -105,7 +105,7 @@ fn collect_resource_paths(
 }
 
 pub(super) fn resource_directories(
-    target_root: PathBuf,
+    target_root: &Path,
     resource_type: &str,
     namespaced: bool,
 ) -> Result<Vec<(Option<String>, PathBuf)>> {

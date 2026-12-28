@@ -9,10 +9,16 @@ use crate::{
     ApplicationDefinition, Project, ResourceType, TargetBaseline, TargetConfig, git_root,
     load_project,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// Read the selected local Resources.
+///
+/// # Errors
+///
+/// Returns an error if the selection, Project configuration, or canonical Resource files
+/// are invalid or unreadable.
 pub fn list_inventory(root: &Path, selection: &Selection) -> Result<Vec<InventoryEntry>> {
     list_inventory_with_resolved(root, selection, None)
 }
@@ -30,7 +36,7 @@ pub(crate) fn list_inventory_with_resolved(
     crate::hints::validate_project_placement(&root, &project)?;
     let environment = current_environment(&root, &project, selection.environment.as_deref())?;
     let mut result = Vec::new();
-    let targets = &project.environments[&environment].targets;
+    let targets = &project.environment(&environment)?.targets;
     for (name, target) in targets
         .iter()
         .filter(|(name, _)| selected(&selection.targets, name))
@@ -48,15 +54,6 @@ pub(crate) fn list_inventory_with_resolved(
             &mut result,
         )?;
     }
-    fn identity(item: &InventoryEntry) -> (&str, &str, Option<&str>, &str, &str) {
-        (
-            &item.environment,
-            &item.target,
-            item.namespace.as_deref(),
-            &item.resource_type,
-            &item.id,
-        )
-    }
     result.sort_by(|a, b| identity(a).cmp(&identity(b)));
     for (a, b) in result.iter().zip(result.iter().skip(1)) {
         if identity(a) == identity(b) {
@@ -70,6 +67,16 @@ pub(crate) fn list_inventory_with_resolved(
     }
     check_display_names(&result)?;
     Ok(result)
+}
+
+fn identity(item: &InventoryEntry) -> (&str, &str, Option<&str>, &str, &str) {
+    (
+        &item.environment,
+        &item.target,
+        item.namespace.as_deref(),
+        &item.resource_type,
+        &item.id,
+    )
 }
 
 fn selected(selection: &[String], name: &str) -> bool {
@@ -110,12 +117,11 @@ impl InventoryTarget<'_> {
         let app = load_installed(self.root, &self.target.application)?;
         let baseline = load_baseline(&baseline_path(self.root, self.environment, self.name)).ok();
         let fallback;
-        let resolved = match resolved_override {
-            Some(resolved) => resolved,
-            None => {
-                fallback = for_local_use(&app, self.target, baseline.as_ref())?;
-                &fallback
-            }
+        let resolved = if let Some(resolved) = resolved_override {
+            resolved
+        } else {
+            fallback = for_local_use(&app, self.target, baseline.as_ref())?;
+            &fallback
         };
         crate::hints::validate_target_tree(
             self.root,
@@ -144,7 +150,10 @@ impl InventoryTarget<'_> {
         resolved: &ResolvedApplication,
     ) -> Result<()> {
         let version = semver::Version::parse(&baseline.application_version)?;
-        let catalog = &app.catalogs[&version.major];
+        let catalog = app
+            .catalogs
+            .get(&version.major)
+            .context("Target Baseline selects an unavailable Major Version Catalog")?;
         for (name, definitions) in catalog
             .resource_types
             .iter()

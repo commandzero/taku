@@ -3,8 +3,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 pub(crate) fn decode(text: &str) -> Result<Value> {
-    for (line_no, line) in text.lines().enumerate() {
-        check_line(line).with_context(|| format!("TOON line {}", line_no + 1))?;
+    for (line_no, line) in (1_usize..).zip(text.lines()) {
+        check_line(line).with_context(|| format!("TOON line {line_no}"))?;
     }
     toon_format::decode_strict(text).context("invalid TOON structure")
 }

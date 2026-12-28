@@ -28,6 +28,12 @@ pub struct LifecycleResult {
     pub outcome: String,
 }
 
+/// Replace selected Resources with guarded Deletion Markers.
+///
+/// # Errors
+///
+/// Returns an error if selection or guard validation fails or the local files cannot be
+/// updated.
 pub fn remove(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>> {
     let root = git_root(root)?;
     let _paths = crate::project::guard_resource_paths(&root)?;
@@ -76,7 +82,7 @@ pub fn remove(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>
 }
 
 fn deletion_guard(root: &Path, project: &crate::Project, item: &InventoryEntry) -> Result<String> {
-    let target = &project.environments[&item.environment].targets[&item.target];
+    let target = project.target(&item.environment, &item.target)?;
     let app = crate::application::load_installed(root, &target.application)?;
     let namespace = item.namespace.as_deref();
     let observation = load_observation(&cache_path(
@@ -109,6 +115,12 @@ fn deletion_guard(root: &Path, project: &crate::Project, item: &InventoryEntry) 
         .context("Deletion Marker requires a present observed identity guard")
 }
 
+/// Stop managing the selected Resources or Deletion Markers.
+///
+/// # Errors
+///
+/// Returns an error if the selection is invalid or the local files cannot be read or
+/// removed.
 pub fn forget(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>> {
     let root = git_root(root)?;
     let _paths = crate::project::guard_resource_paths(&root)?;
@@ -147,6 +159,12 @@ pub fn forget(root: &Path, selection: &Selection) -> Result<Vec<LifecycleResult>
     Ok(out)
 }
 
+/// Promote Resources through the configured Environment mappings.
+///
+/// # Errors
+///
+/// Returns an error if the mapping cannot be resolved or the selected Resources cannot
+/// be read or copied.
 pub fn promote(
     root: &Path,
     from_environment: Option<&str>,

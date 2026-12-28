@@ -54,12 +54,12 @@ impl HintResolution {
                 .strip_prefix(root)
                 .context("hint path escapes Project")?;
             let encoded = relative.to_string_lossy();
-            material.extend_from_slice(&(encoded.len() as u64).to_be_bytes());
+            material.extend_from_slice(&u64::try_from(encoded.len())?.to_be_bytes());
             material.extend_from_slice(encoded.as_bytes());
             match bytes {
                 Some(bytes) => {
                     material.push(1);
-                    material.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+                    material.extend_from_slice(&u64::try_from(bytes.len())?.to_be_bytes());
                     material.extend_from_slice(bytes);
                 }
                 None => material.push(0),
@@ -185,7 +185,7 @@ fn common_definition<'a>(
         if definitions.len() != 1 {
             return None;
         }
-        let definition = &definitions[0];
+        let definition = definitions.first()?;
         if definition
             .version
             .as_deref()
@@ -211,7 +211,7 @@ pub(crate) fn validate_application_tree(
     target: &str,
     application: &crate::ApplicationDefinition,
 ) -> Result<()> {
-    let target_config = &project.environments[environment].targets[target];
+    let target_config = project.target(environment, target)?;
     let baseline_path = crate::resolution::baseline_path(root, environment, target);
     if baseline_path.is_file() {
         let baseline = crate::resolution::load_baseline(&baseline_path)?;
@@ -443,12 +443,12 @@ mod tests {
 
     fn project(layout: RepositoryLayout) -> Project {
         Project {
-            resource_format: Default::default(),
+            resource_format: crate::ResourceFormat::default(),
             schema_version: 1,
             layout,
             environments: BTreeMap::from([("dev".into(), EnvironmentConfig::default())]),
             application_source: None,
-            push: Default::default(),
+            push: crate::PushPolicy::default(),
             max_requests: 4,
         }
     }
@@ -574,7 +574,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let project = project(RepositoryLayout::Single);
         let resource_type: crate::ResourceType = serde_yaml::from_str(
-            r#"
+            r"
 id: { pointer: /id, scope: universal }
 display_name: { strategy: id }
 filesystem:
@@ -590,7 +590,7 @@ filesystem:
       content_pointer: /content
       extension: txt
 operations: {}
-"#,
+",
         )
         .unwrap();
         let definitions = BTreeMap::from([("widgets".into(), resource_type)]);

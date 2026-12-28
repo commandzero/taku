@@ -28,7 +28,7 @@ pub fn resource_directory_in_namespace(
     resource_type: &str,
 ) -> PathBuf {
     paths::resource_directory_in_namespace(
-        target_root(root, project, environment, target),
+        &target_root(root, project, environment, target),
         namespace,
         resource_type,
     )
@@ -43,7 +43,7 @@ pub fn resource_directories(
     namespaced: bool,
 ) -> Result<Vec<(Option<String>, PathBuf)>> {
     paths::resource_directories(
-        target_root(root, project, environment, target),
+        &target_root(root, project, environment, target),
         resource_type,
         namespaced,
     )
@@ -90,7 +90,7 @@ pub fn pointer_string(value: &Value, pointer: &str) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(value) => Some(value.to_string()),
         Value::Object(_) | Value::Array(_) => serde_json::to_string(&sort_value(value)).ok(),
-        _ => None,
+        Value::Null => None,
     }
 }
 
@@ -175,5 +175,8 @@ pub fn short_id(id: &str) -> String {
     if !suffix.is_empty() && safe_filename(&suffix) == suffix {
         return suffix;
     }
-    hex::encode(sha2::Sha256::digest(id.as_bytes()))[..8].into()
+    hex::encode(sha2::Sha256::digest(id.as_bytes()))
+        .chars()
+        .take(8)
+        .collect()
 }

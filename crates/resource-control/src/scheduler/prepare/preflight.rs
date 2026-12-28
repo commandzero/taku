@@ -18,7 +18,7 @@ pub(in crate::scheduler) fn preflight_transformations(
 ) -> Result<Vec<PushResult>> {
     let mut reports = Vec::new();
     for item in inventory {
-        let target = &project.environments[environment].targets[&item.target];
+        let target = project.target(environment, &item.target)?;
         let app = load_installed(root, &target.application)?;
         let baseline = load_required_baseline(root, environment, &item.target)?;
         let effective = from_baseline(&app, target, &baseline)?;
@@ -27,7 +27,7 @@ pub(in crate::scheduler) fn preflight_transformations(
                 bail!("Target Sensitive Fields reference unknown Resource Type {configured_type}");
             }
         }
-        let resource_type = &effective.resource_types[&item.resource_type];
+        let resource_type = effective.resource_type(&item.resource_type)?;
         let operation = preflight_operation(root, environment, item, resource_type)?;
         if outbound(&item.value, resource_type, operation).is_err() {
             reports.push(report(

@@ -12,8 +12,9 @@ use super::{
 use crate::reconcile::PushResult;
 use crate::transport::RemoteResult;
 use crate::{Cardinality, ConcurrencyClass, ResourceType};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use groups::{DependencyState, Groups};
+use persistence::MutationOutcome;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +25,11 @@ pub(super) fn run(
     plan: &mut PushPlan<'_>,
     journal: JournalFile,
 ) -> Result<()> {
-    let total = plan.resources.len() + plan.deletions.len();
+    let total = plan
+        .resources
+        .len()
+        .checked_add(plan.deletions.len())
+        .context("too many Push tasks")?;
     let executor = Executor {
         root: scope.root,
         environment: scope.environment,
@@ -73,12 +78,12 @@ impl Executor<'_> {
         while !groups.is_empty() {
             groups.remove_blocked(dependencies, |task| {
                 reports.push(task.report(self.environment, "blocked_dependency"));
-            });
+            })?;
             let ready = groups.ready(dependencies);
             if ready.is_empty() && !groups.is_empty() {
                 bail!("Resource Type dependency cycle prevents Push execution");
             }
-            let jobs = groups.write_jobs(&ready);
+            let jobs = groups.write_jobs(&ready)?;
             let results: Vec<_> = pool.install(|| {
                 jobs.into_par_iter()
                     .map(|(key, job)| (key, self.run_job(job)))
@@ -114,14 +119,14 @@ impl Executor<'_> {
                     &task.marker,
                     "blocked_dependency",
                 ));
-            });
+            })?;
             let ready = groups.ready(dependencies);
             if ready.is_empty() && !groups.is_empty() {
                 bail!("Resource Type dependency cycle prevents deletion execution");
             }
             for key in ready {
                 let mut ok = true;
-                for task in groups.remove(&key) {
+                for task in groups.remove(&key)? {
                     let result = self.delete(&task);
                     ok &= matches!(
                         result.outcome.as_str(),
@@ -135,6 +140,19 @@ impl Executor<'_> {
         Ok(())
     }
 
+    fn serial_guard(
+        &self,
+        concurrency: ConcurrencyClass,
+    ) -> Result<Option<std::sync::MutexGuard<'_, ()>>> {
+        (concurrency == ConcurrencyClass::Serial)
+            .then(|| {
+                self.serial
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("serial mutation lock poisoned"))
+            })
+            .transpose()
+    }
+
     fn mutation(
         &self,
         concurrency: ConcurrencyClass,
@@ -142,8 +160,7 @@ impl Executor<'_> {
         request: impl Fn() -> Result<RemoteResult>,
     ) -> Result<RemoteResult> {
         let attempt = || {
-            let _guard =
-                (concurrency == ConcurrencyClass::Serial).then(|| self.serial.lock().unwrap());
+            let _guard = self.serial_guard(concurrency)?;
             request()
         };
         let attempts = if retry_safe { 3 } else { 1 };
@@ -159,11 +176,11 @@ impl Executor<'_> {
 }
 
 impl Groups<PreparedResource> {
-    fn write_jobs(&mut self, ready: &[GroupKey]) -> Vec<(GroupKey, WriteJob)> {
+    fn write_jobs(&mut self, ready: &[GroupKey]) -> Result<Vec<(GroupKey, WriteJob)>> {
         let mut jobs = Vec::new();
         for key in ready {
             let mut batches = BTreeMap::<_, Vec<_>>::new();
-            for task in self.remove(key) {
+            for task in self.remove(key)? {
                 match task.operation.cardinality {
                     Cardinality::One => jobs.push((key.clone(), WriteJob::One(Box::new(task)))),
                     Cardinality::Many => {
@@ -179,7 +196,7 @@ impl Groups<PreparedResource> {
                     .map(|tasks| (key.clone(), WriteJob::Many(tasks))),
             );
         }
-        jobs
+        Ok(jobs)
     }
 }
 
@@ -223,8 +240,24 @@ fn dependency_groups(
         .collect()
 }
 
-fn failed_mutation(remote: RemoteResult, operation_kind: WriteOperationKind) -> &'static str {
-    match remote {
+fn write_outcome(
+    request: Result<RemoteResult>,
+    operation_kind: WriteOperationKind,
+    persist: impl FnOnce(Vec<serde_json::Value>) -> Result<()>,
+) -> MutationOutcome {
+    let remote = match request {
+        Ok(remote) => remote,
+        Err(error) => {
+            return MutationOutcome::from_request_error(&error, "transformation_conflict");
+        }
+    };
+    MutationOutcome::Unconfirmed(match remote {
+        RemoteResult::Success(values) => {
+            return match persist(values) {
+                Ok(()) => MutationOutcome::Confirmed("success"),
+                Err(_) => MutationOutcome::PersistenceFailed,
+            };
+        }
         RemoteResult::Conflict => "conflict",
         RemoteResult::Uncertain | RemoteResult::Retryable
             if operation_kind == WriteOperationKind::Create =>
@@ -234,6 +267,45 @@ fn failed_mutation(remote: RemoteResult, operation_kind: WriteOperationKind) -> 
         RemoteResult::Uncertain => "uncertain",
         RemoteResult::Retryable | RemoteResult::Failure(_) => "failed",
         RemoteResult::NotFound => "not_found",
-        RemoteResult::Success(_) => unreachable!("successful writes are persisted separately"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MutationOutcome, RemoteResult, WriteOperationKind, write_outcome};
+
+    #[test]
+    fn only_confirmed_writes_persist_and_creation_uncertainty_is_a_conflict() {
+        for (remote, kind, expected) in [
+            (
+                RemoteResult::Uncertain,
+                WriteOperationKind::Create,
+                "creation_conflict",
+            ),
+            (
+                RemoteResult::Retryable,
+                WriteOperationKind::Create,
+                "creation_conflict",
+            ),
+            (
+                RemoteResult::Uncertain,
+                WriteOperationKind::Update,
+                "uncertain",
+            ),
+            (
+                RemoteResult::Retryable,
+                WriteOperationKind::Upsert,
+                "failed",
+            ),
+        ] {
+            let result = write_outcome(Ok(remote), kind, |_| panic!("unexpected persistence"));
+            assert!(matches!(result, MutationOutcome::Unconfirmed(reason) if reason == expected));
+        }
+        let result = write_outcome(
+            Ok(RemoteResult::Success(vec![])),
+            WriteOperationKind::Update,
+            |_| anyhow::bail!("write failed"),
+        );
+        assert!(matches!(result, MutationOutcome::PersistenceFailed));
     }
 }

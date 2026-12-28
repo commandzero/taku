@@ -6,7 +6,7 @@ use crate::resolution::{
     ResolvedApplication, baseline_from, baseline_path, discover, save_baseline,
 };
 use crate::{git_root, load_project};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ pub(crate) fn discover_remote(
     let mut sessions = BTreeMap::new();
     let mut resolved = BTreeMap::new();
     let mut missing_baselines = Vec::new();
-    for (target_name, target) in &project.environments[&environment].targets {
+    for (target_name, target) in &project.environment(&environment)?.targets {
         if !selection.targets.is_empty() && !selection.targets.contains(target_name) {
             continue;
         }
@@ -62,6 +62,18 @@ pub(crate) fn discover_remote(
 }
 
 impl RemoteDiscovery {
+    pub(crate) fn session(&self, target: &str) -> Result<&Session> {
+        self.sessions
+            .get(target)
+            .with_context(|| format!("missing session for Target {target}"))
+    }
+
+    pub(crate) fn application(&self, target: &str) -> Result<&ResolvedApplication> {
+        self.resolved
+            .get(target)
+            .with_context(|| format!("missing discovery for Target {target}"))
+    }
+
     pub(crate) fn persist_baselines(&self) -> Result<()> {
         for (path, baseline) in &self.missing_baselines {
             save_baseline(path, baseline)?;

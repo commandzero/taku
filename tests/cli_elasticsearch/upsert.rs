@@ -12,7 +12,7 @@ pub(super) struct UpsertExercise<'a> {
     pub(super) expected_wire: Value,
 }
 
-pub(super) fn assert_upsert_lifecycle(exercise: UpsertExercise<'_>) {
+pub(super) fn assert_upsert_lifecycle(exercise: &UpsertExercise<'_>) {
     let api = ScriptedApi::start();
     api.respond("GET", exercise.list_path, 200, exercise.list_response);
     api.respond("GET", exercise.read_path, 200, exercise.read_response);

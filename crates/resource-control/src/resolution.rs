@@ -30,6 +30,14 @@ pub struct ResolvedApplication {
     pub resource_types: BTreeMap<String, ResourceType>,
 }
 
+impl ResolvedApplication {
+    pub(crate) fn resource_type(&self, name: &str) -> Result<&ResourceType> {
+        self.resource_types
+            .get(name)
+            .with_context(|| format!("unknown Resource Type {name}"))
+    }
+}
+
 pub fn from_baseline(
     app: &ApplicationDefinition,
     target: &TargetConfig,
@@ -62,16 +70,20 @@ pub fn for_local_use(
             "Target Baseline is required to select a Major Version Catalog; run `taku fetch` or `taku list --remote`"
         );
     }
-    let catalog = app.catalogs.values().next().unwrap();
+    let catalog = app
+        .catalogs
+        .values()
+        .next()
+        .context("Application has no Major Version Catalogs")?;
     let mut resource_types = BTreeMap::new();
     let mut selected = BTreeMap::new();
     for (name, definitions) in &catalog.resource_types {
-        if definitions.len() != 1 {
+        let [definition] = definitions.as_slice() else {
             bail!(
                 "Target Baseline is required to select a Resource Type Definition for {name}; run `taku fetch` or `taku list --remote`"
             );
-        }
-        let mut definition = definitions[0].clone();
+        };
+        let mut definition = definition.clone();
         let constraint = definition
             .version
             .clone()
@@ -297,13 +309,19 @@ pub fn save_baseline(path: &Path, baseline: &TargetBaseline) -> Result<()> {
     Ok(())
 }
 
+/// Validate Project metadata, installed Applications, Targets, and Resource hints.
+///
+/// # Errors
+///
+/// Returns an error if the Project cannot be read or its definitions or configuration
+/// are inconsistent.
 pub fn validate_project(root: &Path) -> Result<serde_json::Value> {
     let root = git_root(root)?;
     let project = load_project(&root)?;
     crate::hints::validate_project_placement(&root, &project)?;
     let mut applications = Vec::new();
     for entry in fs::read_dir(root.join(".taku/applications"))
-        .unwrap_or_else(|_| fs::read_dir(root.join(".taku")).unwrap())
+        .or_else(|_| fs::read_dir(root.join(".taku")))?
     {
         let entry = entry?;
         if entry.path().join("application.yaml").is_file() {
@@ -394,7 +412,7 @@ resource_types:
                 name: "example".into(),
                 version: ">=9.0.0, <10.0.0".into(),
             },
-            resource_types: Default::default(),
+            resource_types: std::collections::BTreeMap::new(),
         };
         let definition: crate::ResourceType = serde_yaml::from_str(
             r#"

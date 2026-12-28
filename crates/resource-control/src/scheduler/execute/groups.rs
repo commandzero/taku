@@ -1,4 +1,5 @@
 use super::GroupKey;
+use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct DependencyState {
@@ -7,7 +8,7 @@ pub(super) struct DependencyState {
 }
 
 impl DependencyState {
-    pub(super) fn new(failed: BTreeSet<GroupKey>) -> Self {
+    pub(super) const fn new(failed: BTreeSet<GroupKey>) -> Self {
         Self {
             successful: BTreeSet::new(),
             failed,
@@ -55,15 +56,19 @@ impl<T> Groups<T> {
         self.0.is_empty()
     }
 
-    pub(super) fn remove(&mut self, key: &GroupKey) -> Vec<T> {
-        self.0.remove(key).unwrap().tasks
+    pub(super) fn remove(&mut self, key: &GroupKey) -> Result<Vec<T>> {
+        Ok(self
+            .0
+            .remove(key)
+            .context("Push group is no longer scheduled")?
+            .tasks)
     }
 
     pub(super) fn remove_blocked(
         &mut self,
         state: &mut DependencyState,
         mut report: impl FnMut(T),
-    ) {
+    ) -> Result<()> {
         loop {
             let blocked: Vec<_> = self
                 .0
@@ -77,10 +82,10 @@ impl<T> Groups<T> {
                 .map(|(key, _)| key.clone())
                 .collect();
             if blocked.is_empty() {
-                break;
+                return Ok(());
             }
             for key in blocked {
-                self.remove(&key).into_iter().for_each(&mut report);
+                self.remove(&key)?.into_iter().for_each(&mut report);
                 state.record(key, false);
             }
         }

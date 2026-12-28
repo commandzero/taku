@@ -130,7 +130,10 @@ pub(super) fn recover(root: &Path) -> Result<()> {
 
 // Move the entire journal out of the recovery path before deleting any backup.
 fn discard(dir: &Path) -> Result<()> {
-    let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
+    let trash = tempfile::tempdir_in(
+        dir.parent()
+            .context("migration journal has no parent directory")?,
+    )?;
     fs::rename(dir, trash.path().join("finished"))?;
     Ok(())
 }
@@ -140,7 +143,10 @@ pub(super) fn apply(root: &Path, changes: &[Change]) -> Result<()> {
         return Ok(());
     }
     let dir = root.join(ACTIVE);
-    let stage = tempfile::tempdir_in(dir.parent().unwrap())?;
+    let stage = tempfile::tempdir_in(
+        dir.parent()
+            .context("migration journal has no parent directory")?,
+    )?;
     for (index, change) in changes.iter().enumerate() {
         change.entry.verify(root)?;
         let file = stage.path().join(format!("{index}.new"));
@@ -191,10 +197,19 @@ mod tests {
         fs::write(root.join("b.json"), b"edited")?;
         fs::rename(root.join("b.json"), dir.join("1.old"))?;
         recover(root)?;
-        assert_eq!(fs::read(root.join("b.json"))?, b"edited");
-        assert_eq!(fs::read(root.join("a.json"))?, b"{}");
-        assert!(!root.join("a.toon").exists());
-        assert!(!dir.exists());
+        ensure!(
+            fs::read(root.join("b.json"))? == b"edited",
+            "recovery lost the edit"
+        );
+        ensure!(
+            fs::read(root.join("a.json"))? == b"{}",
+            "recovery lost the original"
+        );
+        ensure!(
+            !root.join("a.toon").try_exists()?,
+            "converted file survived recovery"
+        );
+        ensure!(!dir.try_exists()?, "migration journal survived recovery");
         Ok(())
     }
 
@@ -225,12 +240,24 @@ mod tests {
             ));
         }
         let error = apply(root, &changes).unwrap_err();
-        assert_eq!(error.to_string(), "converting b.json");
+        ensure!(
+            error.to_string() == "converting b.json",
+            "unexpected error: {error:#}"
+        );
         for (source, _, original) in files {
-            assert_eq!(fs::read_to_string(root.join(source))?, original);
+            ensure!(
+                fs::read_to_string(root.join(source))? == original,
+                "failed to restore {source}"
+            );
         }
-        assert!(!root.join("a.toon").exists());
-        assert!(!root.join(ACTIVE).exists());
+        ensure!(
+            !root.join("a.toon").try_exists()?,
+            "converted file survived rollback"
+        );
+        ensure!(
+            !root.join(ACTIVE).try_exists()?,
+            "migration journal survived rollback"
+        );
         Ok(())
     }
 

@@ -11,6 +11,12 @@ use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
 
+/// Update installed Applications from the selected source.
+///
+/// # Errors
+///
+/// Returns an error if the source or an installation is invalid, or the update cannot be
+/// staged or published.
 pub fn update_applications(
     root: &Path,
     names: &[String],
@@ -72,7 +78,7 @@ fn prepare_candidate(
         return Ok((name, None));
     };
     validate_resources_for(root, &name, &bundle.definition)?;
-    let checksum = bundle_checksum(&bundle.files);
+    let checksum = bundle_checksum(&bundle.files)?;
     bundle.definition.installation = Some(Installation {
         source: source.clone(),
         checksum: checksum.clone(),

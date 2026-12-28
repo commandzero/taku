@@ -80,15 +80,14 @@ fn apply_outbound(value: &mut Value, transformations: &[crate::Transformation]) 
                     )?;
                 }
             }
-            crate::Transformation::EmbeddedYaml { .. } => {}
             crate::Transformation::Extract { pointer } => {
                 let document = value.clone();
                 *value = Value::Object(Map::new());
                 insert_pointer(value, pointer, document)?;
             }
-            crate::Transformation::Insert { pointer, .. } => remove_pointer(value, pointer)?,
-            crate::Transformation::Omit { pointer } => remove_pointer(value, pointer)?,
-            crate::Transformation::Remove { .. } => {}
+            crate::Transformation::Insert { pointer, .. }
+            | crate::Transformation::Omit { pointer } => remove_pointer(value, pointer)?,
+            crate::Transformation::EmbeddedYaml { .. } | crate::Transformation::Remove { .. } => {}
             crate::Transformation::SingletonMap {
                 pointer,
                 key_pointer,

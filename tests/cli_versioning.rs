@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use resource_control::{CompletionIntent, CompletionQuery, completion_candidates};
 use serde_json::Value;
@@ -179,14 +181,14 @@ fn project(fake: &Fake) -> TempDir {
         project
             .path()
             .join(".taku/applications/elasticsearch/application.yaml"),
-        r#"schema_version: 1
+        r"schema_version: 1
 version: test
 application: { name: elasticsearch }
 target_profile: { headers: {} }
 version_endpoints:
   - { method: GET, path: /missing-version, pointer: /version }
   - { method: GET, path: /version, pointer: /product/version }
-"#,
+",
     )
     .unwrap();
     std::fs::write(

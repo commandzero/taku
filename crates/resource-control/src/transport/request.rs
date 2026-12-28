@@ -13,8 +13,8 @@ pub(super) fn encode_payload(values: &[Value], format: Option<PayloadFormat>) ->
             framed.push(b'\n');
         }
         Ok(framed)
-    } else if values.len() == 1 {
-        Ok(serde_json::to_vec(&values[0])?)
+    } else if let [value] = values {
+        Ok(serde_json::to_vec(value)?)
     } else {
         Ok(serde_json::to_vec(values)?)
     }
@@ -161,6 +161,7 @@ pub(super) fn render_path(
     )
 }
 
+#[derive(Clone, Copy)]
 struct TemplateValues<'a> {
     namespace: Option<&'a str>,
     id: Option<&'a str>,
@@ -224,8 +225,8 @@ pub(super) fn attach_body(
         request
             .body(body)
             .header("content-type", "application/x-ndjson")
-    } else if values.len() == 1 {
-        request.json(&values[0])
+    } else if let [value] = values {
+        request.json(value)
     } else {
         request.json(values)
     };

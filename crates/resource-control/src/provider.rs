@@ -17,7 +17,7 @@ pub fn resolve_auth(
     let config = target
         .auth
         .as_ref()
-        .or(project.environments[environment].provider.as_ref());
+        .or(project.environment(environment)?.provider.as_ref());
     let Some(config) = config else {
         return Ok(BTreeMap::new());
     };

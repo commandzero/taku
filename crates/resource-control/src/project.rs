@@ -23,6 +23,35 @@ pub struct TargetListing {
     pub url: String,
 }
 
+impl Project {
+    pub(crate) fn environment(&self, name: &str) -> Result<&EnvironmentConfig> {
+        self.environments
+            .get(name)
+            .with_context(|| format!("unknown Environment {name}"))
+    }
+
+    pub(crate) fn target(&self, environment: &str, name: &str) -> Result<&TargetConfig> {
+        self.environment(environment)?
+            .targets
+            .get(name)
+            .with_context(|| format!("unknown Target {name}"))
+    }
+
+    pub(crate) fn single_environment(&self) -> Result<String> {
+        self.environments
+            .keys()
+            .next()
+            .cloned()
+            .context("Single layout requires exactly one Environment")
+    }
+}
+
+/// Resolve the canonical root of the Git worktree containing this path.
+///
+/// # Errors
+///
+/// Returns an error if Git cannot identify the worktree or its path is invalid or
+/// inaccessible.
 pub fn git_root(path: &Path) -> Result<PathBuf> {
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -37,6 +66,12 @@ pub fn git_root(path: &Path) -> Result<PathBuf> {
     fs::canonicalize(root.trim()).context("failed to resolve Git worktree root")
 }
 
+/// Create a Project at the exact Git worktree root.
+///
+/// # Errors
+///
+/// Returns an error if the path, layout, or Environment names are invalid, the Project
+/// already exists, or writing metadata fails.
 pub fn initialize(
     path: &Path,
     layout: RepositoryLayout,
@@ -78,7 +113,7 @@ pub fn initialize(
         layout,
         environments,
         application_source: None,
-        push: Default::default(),
+        push: crate::PushPolicy::default(),
         max_requests: 4,
     };
     save_project(&root, &project)?;
@@ -94,6 +129,12 @@ pub fn initialize(
     })
 }
 
+/// Load and validate Project metadata from the enclosing worktree.
+///
+/// # Errors
+///
+/// Returns an error if the worktree or metadata cannot be read or the Project
+/// configuration is invalid.
 pub fn load_project(root: &Path) -> Result<Project> {
     let root = git_root(root)?;
     if root.join(crate::migration::ACTIVE).try_exists()? {
@@ -162,7 +203,7 @@ pub fn current_environment(
         return Ok(name.to_owned());
     }
     if project.layout == RepositoryLayout::Single {
-        return Ok(project.environments.keys().next().unwrap().clone());
+        return project.single_environment();
     }
     let path = root.join(".taku/context.yaml");
     let value: ContextFile = serde_yaml::from_str(
@@ -182,6 +223,12 @@ pub fn current_environment(
     Ok(name)
 }
 
+/// Set the current Environment for this Project.
+///
+/// # Errors
+///
+/// Returns an error if the Project cannot be loaded, the Environment is unknown, or the
+/// context cannot be saved.
 pub fn save_context(root: &Path, environment: &str) -> Result<String> {
     let project = load_project(root)?;
     if !project.environments.contains_key(environment) {
@@ -194,11 +241,17 @@ pub fn save_context(root: &Path, environment: &str) -> Result<String> {
     Ok(environment.to_owned())
 }
 
+/// List Targets in the selected or current Environment.
+///
+/// # Errors
+///
+/// Returns an error if the Project cannot be loaded or the Environment cannot be
+/// resolved.
 pub fn list_targets(root: &Path, environment: Option<&str>) -> Result<Vec<TargetListing>> {
     let root = git_root(root)?;
     let project = load_project(&root)?;
     let environment = current_environment(&root, &project, environment)?;
-    let targets = &project.environments[&environment].targets;
+    let targets = &project.environment(&environment)?.targets;
     Ok(targets
         .iter()
         .map(|(name, target)| TargetListing {
@@ -210,6 +263,12 @@ pub fn list_targets(root: &Path, environment: Option<&str>) -> Result<Vec<Target
         .collect())
 }
 
+/// Register a Target for an installed Application.
+///
+/// # Errors
+///
+/// Returns an error if the Environment or Application is unavailable, the name is taken,
+/// or the Project cannot be updated.
 pub fn add_target(
     root: &Path,
     environment: Option<&str>,
@@ -229,7 +288,10 @@ pub fn add_target(
     {
         bail!("Application {application} is not installed");
     }
-    let env = project.environments.get_mut(&env_name).unwrap();
+    let env = project
+        .environments
+        .get_mut(&env_name)
+        .with_context(|| format!("unknown Environment {env_name}"))?;
     if env.targets.contains_key(name) {
         bail!("Target {name} already exists in Environment {env_name}");
     }
@@ -246,12 +308,21 @@ pub fn add_target(
     Ok(target)
 }
 
+/// Rename a Target and its local Resource tree.
+///
+/// # Errors
+///
+/// Returns an error if the source is unknown, the destination is taken, or updating the
+/// Project or its files fails.
 pub fn rename_target(root: &Path, environment: Option<&str>, old: &str, new: &str) -> Result<()> {
     let root = git_root(root)?;
     let _project_lock = lock_project(&root)?;
     let mut project = load_project(&root)?;
     let env_name = current_environment(&root, &project, environment)?;
-    let env = project.environments.get_mut(&env_name).unwrap();
+    let env = project
+        .environments
+        .get_mut(&env_name)
+        .with_context(|| format!("unknown Environment {env_name}"))?;
     if env.targets.contains_key(new) {
         bail!("Target {new} already exists in Environment {env_name}");
     }

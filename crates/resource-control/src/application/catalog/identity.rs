@@ -42,6 +42,8 @@ fn validate_fields(fields: &[String], wire: &str, name: &str) -> Result<()> {
 fn top_level(field: &str) -> bool {
     valid_json_pointer(field)
         && field.len() > 1
-        && !field[1..].contains('/')
+        && field
+            .strip_prefix('/')
+            .is_some_and(|segment| !segment.contains('/'))
         && !reserved_canonical_pointer(field)
 }

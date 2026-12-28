@@ -227,7 +227,9 @@ fn parse_frontmatter(markdown: &str) -> Result<(&str, &str)> {
     let metadata_range =
         metadata_range.context("projected Resource is missing YAML frontmatter")?;
     let body_start = body_start.context("projected Resource has unterminated YAML frontmatter")?;
-    let block = &markdown[metadata_range];
+    let block = markdown
+        .get(metadata_range)
+        .context("invalid frontmatter boundaries")?;
     let frontmatter = block
         .strip_prefix("---\r\n")
         .or_else(|| block.strip_prefix("---\n"))
@@ -236,10 +238,13 @@ fn parse_frontmatter(markdown: &str) -> Result<(&str, &str)> {
         .strip_suffix("\r\n---")
         .or_else(|| frontmatter.strip_suffix("\n---"))
         .context("projected Resource has invalid YAML frontmatter delimiters")?;
-    let body = markdown[body_start..]
+    let body = markdown
+        .get(body_start..)
+        .context("invalid body boundary")?;
+    let body = body
         .strip_prefix("\r\n")
-        .or_else(|| markdown[body_start..].strip_prefix('\n'))
-        .unwrap_or(&markdown[body_start..]);
+        .or_else(|| body.strip_prefix('\n'))
+        .unwrap_or(body);
     Ok((frontmatter, body))
 }
 
@@ -380,10 +385,9 @@ pub(crate) fn remove_pointer(value: &mut Value, pointer: &str) -> Result<Option<
 }
 
 fn pointer_segments(pointer: &str) -> Result<Vec<String>> {
-    if !pointer.starts_with('/') {
-        bail!("invalid JSON pointer");
-    }
-    Ok(pointer[1..]
+    Ok(pointer
+        .strip_prefix('/')
+        .context("invalid JSON pointer")?
         .split('/')
         .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
         .collect())

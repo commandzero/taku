@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn conflicts_take_priority_over_requested_difference_status() {
+    assert_eq!(report_exit_code(false, false), ExitCode::SUCCESS);
+    assert_eq!(report_exit_code(false, true), ExitCode::from(3));
+    assert_eq!(report_exit_code(true, false), ExitCode::from(4));
+    assert_eq!(report_exit_code(true, true), ExitCode::from(4));
+}
+
+#[test]
 fn output_write_errors_propagate_without_panicking() {
     struct ClosedPipe;
     impl Write for ClosedPipe {

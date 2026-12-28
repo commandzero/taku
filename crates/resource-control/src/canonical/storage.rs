@@ -31,7 +31,7 @@ fn write_resource_with_embedded_yaml(
     ) {
         serde_yaml::to_string(value)?
     } else {
-        render_json5(value, "", 0, embedded_yaml) + "\n"
+        render_json5(value, "", "", embedded_yaml)? + "\n"
     };
     let temporary = path.with_extension("taku.tmp");
     fs::write(&temporary, text)?;
@@ -62,8 +62,13 @@ pub(crate) fn write_canonical_resource(
 /// Render repository JSON as JSON5 when configured fields contain embedded YAML.
 /// The YAML remains a string, but multi-line content is emitted with the JSON5
 /// triple-quote extension so it can be reviewed and edited without escaped lines.
-fn render_json5(value: &Value, pointer: &str, indent: usize, embedded_yaml: &[String]) -> String {
-    match value {
+fn render_json5(
+    value: &Value,
+    pointer: &str,
+    indent: &str,
+    embedded_yaml: &[String],
+) -> Result<String> {
+    Ok(match value {
         Value::String(text)
             if use_triple_quotes(text)
                 && embedded_yaml.iter().any(|candidate| candidate == pointer) =>
@@ -72,43 +77,39 @@ fn render_json5(value: &Value, pointer: &str, indent: usize, embedded_yaml: &[St
         }
         Value::Array(values) if values.is_empty() => "[]".to_owned(),
         Value::Array(values) => {
-            let child_indent = indent + 2;
-            let padding = " ".repeat(child_indent);
-            let closing_padding = " ".repeat(indent);
+            let padding = format!("{indent}  ");
             let entries = values
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
                     let child_pointer = format!("{pointer}/{index}");
-                    format!(
+                    Ok(format!(
                         "{padding}{}",
-                        render_json5(item, &child_pointer, child_indent, embedded_yaml)
-                    )
+                        render_json5(item, &child_pointer, &padding, embedded_yaml)?
+                    ))
                 })
-                .collect::<Vec<_>>();
-            format!("[\n{}\n{closing_padding}]", entries.join(",\n"))
+                .collect::<Result<Vec<_>>>()?;
+            format!("[\n{}\n{indent}]", entries.join(",\n"))
         }
         Value::Object(values) if values.is_empty() => "{}".to_owned(),
         Value::Object(values) => {
-            let child_indent = indent + 2;
-            let padding = " ".repeat(child_indent);
-            let closing_padding = " ".repeat(indent);
+            let padding = format!("{indent}  ");
             let entries = values
                 .iter()
                 .map(|(key, item)| {
                     let escaped_key = key.replace('~', "~0").replace('/', "~1");
                     let child_pointer = format!("{pointer}/{escaped_key}");
-                    format!(
+                    Ok(format!(
                         "{padding}{}: {}",
-                        serde_json::to_string(key).unwrap(),
-                        render_json5(item, &child_pointer, child_indent, embedded_yaml)
-                    )
+                        serde_json::to_string(key)?,
+                        render_json5(item, &child_pointer, &padding, embedded_yaml)?
+                    ))
                 })
-                .collect::<Vec<_>>();
-            format!("{{\n{}\n{closing_padding}}}", entries.join(",\n"))
+                .collect::<Result<Vec<_>>>()?;
+            format!("{{\n{}\n{indent}}}", entries.join(",\n"))
         }
-        _ => serde_json::to_string(value).unwrap(),
-    }
+        _ => serde_json::to_string(value)?,
+    })
 }
 
 fn use_triple_quotes(text: &str) -> bool {
@@ -195,7 +196,7 @@ mod tests {
             "yaml": "# retained comment\nname: User Diagnostic ID Fetcher\nsteps:\n  - name: fetch\n"
         });
 
-        let text = render_json5(&value, "", 0, &["/yaml".to_owned()]);
+        let text = render_json5(&value, "", "", &["/yaml".to_owned()]).unwrap();
 
         assert!(
             text.contains("\"yaml\": \"\"\"# retained comment\nname: User Diagnostic ID Fetcher")
@@ -209,7 +210,7 @@ mod tests {
     fn embedded_yaml_containing_triple_quotes_uses_standard_json_escaping() {
         let value = json!({"yaml": "note: '\"\"\"'\n"});
 
-        let text = render_json5(&value, "", 0, &["/yaml".to_owned()]);
+        let text = render_json5(&value, "", "", &["/yaml".to_owned()]).unwrap();
 
         assert!(!text.contains("\"yaml\": \"\"\""));
         let parsed: Value = crate::extended_json::decode(&text).unwrap();
@@ -258,6 +259,15 @@ line"""
                 "next": "another\nline"
             })
         );
+    }
+
+    #[test]
+    fn triple_quotes_after_unicode_and_block_comments_keep_byte_boundaries() {
+        let text = r#"{a: '雪', /* **/ b: """é☃""", c: """尾"""}"#;
+        let parsed: Value = crate::extended_json::decode(text).unwrap();
+        assert_eq!(parsed, json!({"a": "雪", "b": "é☃", "c": "尾"}));
+        let truncated = r#"{a: """未完"#;
+        assert!(crate::extended_json::decode(truncated).is_err());
     }
 
     #[test]

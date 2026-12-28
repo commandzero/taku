@@ -11,6 +11,11 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+// Leave space within the 255-byte NAME_MAX for a 65-byte collision suffix and
+// the longest sidecar (25 bytes for the projected ".{pid}.taku.previous" backup).
+const MAX_STEM_LEN: usize = 160;
+const SHORT_DIGEST_LEN: usize = 8;
+
 pub(super) fn store_resources(
     discovery: &RemoteDiscovery,
     items: &[RemoteEntry],
@@ -25,7 +30,9 @@ pub(super) fn store_resources(
     let mut names = BTreeSet::new();
     let mut destinations = Vec::with_capacity(items.len());
     for item in items {
-        let rt = &discovery.resolved[&item.target].resource_types[&item.resource_type];
+        let rt = discovery
+            .application(&item.target)?
+            .resource_type(&item.resource_type)?;
         let directory = resource_directory_in_namespace(
             &discovery.root,
             &discovery.project,
@@ -108,7 +115,15 @@ impl<'a> Destination<'a> {
     ) -> Result<Self> {
         let mut filename = safe_filename(display);
         if filename.is_empty() {
-            filename = format!("resource-{}", &hash(item.id.as_bytes())[..8]);
+            filename = format!("resource-{:.SHORT_DIGEST_LEN$}", hash(item.id.as_bytes()));
+        } else if filename.len() > MAX_STEM_LEN {
+            // safe_filename returns only ASCII, so the byte limit is a char boundary.
+            let prefix = filename
+                .get(..MAX_STEM_LEN - 1 - SHORT_DIGEST_LEN)
+                .context("invalid Resource filename boundary")?
+                .trim_end_matches('-');
+            let digest = hash(item.id.as_bytes());
+            filename = format!("{prefix}-{digest:.SHORT_DIGEST_LEN$}");
         }
         if rt.filesystem.is_none() {
             filename.push_str(match format {
@@ -127,6 +142,10 @@ impl<'a> Destination<'a> {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .context("invalid Resource filename")?;
+        let stem = (0..=stem.len().min(MAX_STEM_LEN))
+            .rev()
+            .find_map(|end| stem.get(..end))
+            .context("invalid Resource filename boundary")?;
         let extension = if self.rt.filesystem.is_some() {
             ""
         } else {
@@ -135,8 +154,8 @@ impl<'a> Destination<'a> {
                 _ => ".json",
             }
         };
-        for length in [8, 16, 32, 64] {
-            let filename = format!("{stem}-{}{extension}", &digest[..length]);
+        for length in [SHORT_DIGEST_LEN, 16, 32, 64] {
+            let filename = format!("{stem}-{digest:.length$}{extension}");
             let candidate = self.path.with_file_name(filename);
             if reserve(root, &candidate, reserved)? {
                 self.path = candidate;

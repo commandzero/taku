@@ -98,7 +98,7 @@ pub struct ResourceScope {
 }
 
 impl ResourceScope {
-    pub fn new(
+    pub const fn new(
         environments: EnvironmentSelection,
         path: Option<ResourcePath>,
         namespace: Option<String>,

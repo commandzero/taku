@@ -214,13 +214,10 @@ fn pending_deletions_reserve_their_id_and_filename_stem() {
     assert!(dir.join("logs-prod-123a5261.delete.yaml").is_file());
 }
 
-#[test]
-fn a_projected_resource_cannot_be_readopted_under_a_new_name_while_marked_for_deletion() {
-    let api = Api::start(|_| json!({"p": {"id": "p", "name": "original", "content": "notes"}}));
-    let project = project_at(&api.url);
-    configure_type(&project, "ingest_pipelines", |rt| {
+fn configure_projection(project: &TempDir) {
+    configure_type(project, "ingest_pipelines", |rt| {
         rt["filesystem"] = serde_yaml::from_str(
-            r#"split: frontmatter_markdown
+            r"split: frontmatter_markdown
 merge: frontmatter_markdown
 frontmatter_markdown:
   document: NOTES.md
@@ -230,10 +227,54 @@ frontmatter_markdown:
     path_pointer: /relativePath
     name_pointer: /name
     content_pointer: /content
-    extension: md"#,
+    extension: md",
         )
         .unwrap();
     });
+}
+
+#[test]
+fn a_long_projected_name_can_use_the_full_collision_digest() {
+    let prefix = "x".repeat(151);
+    let name = "x".repeat(310);
+    let api = Api::start(move |_| json!({"p": {"id": "p", "name": name, "content": "notes"}}));
+    let project = project_at(&api.url);
+    configure_projection(&project);
+    let dir = project.path().join("es/ingest_pipelines");
+    let digest = "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940";
+    let preferred = format!("{prefix}-{digest:.8}");
+    // Occupy the preferred name and the shorter fallbacks with unrelated Resources.
+    for (index, length) in [0, 8, 16, 32].into_iter().enumerate() {
+        let stem = if length == 0 {
+            preferred.clone()
+        } else {
+            format!("{preferred}-{digest:.length$}")
+        };
+        let occupied = dir.join(stem);
+        fs::create_dir_all(&occupied).unwrap();
+        fs::write(
+            occupied.join("NOTES.md"),
+            format!("---\nid: existing-{index}\n---\nexisting notes\n"),
+        )
+        .unwrap();
+    }
+
+    run(&project, &["add", "es", "ingest_pipelines", "p"]);
+    let stem = format!("{preferred}-{digest}");
+    let document = fs::read_to_string(dir.join(&stem).join("NOTES.md")).unwrap();
+    assert!(document.ends_with("notes"));
+    let max_staging = format!(".{stem}.{}.taku.tmp", u32::MAX);
+    let max_backup = format!("{stem}.{}.taku.previous", u32::MAX);
+    assert!(max_staging.len() <= 255);
+    assert!(max_backup.len() <= 255);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 5);
+}
+
+#[test]
+fn a_projected_resource_cannot_be_readopted_under_a_new_name_while_marked_for_deletion() {
+    let api = Api::start(|_| json!({"p": {"id": "p", "name": "original", "content": "notes"}}));
+    let project = project_at(&api.url);
+    configure_projection(&project);
     let dir = project.path().join("es/ingest_pipelines");
     let add = ["add", "es", "ingest_pipelines", "p"];
     run(&project, &add);
