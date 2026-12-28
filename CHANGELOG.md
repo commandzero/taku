@@ -11,6 +11,7 @@ Notable user-facing changes are recorded here. Taku has no published release yet
 
 ### Fixed
 
+- Avoid scanning unrelated configured Targets when checking hint placement. `taku validate` still checks every Target.
 - Keep existing destination filenames during Promotion and reject unrelated files, pending deletions and incompatible identity rules.
 - Distinguish Kibana saved objects by type and ID. After updating the Kibana catalog, use `type:id` selectors and fetch again before reconciling.
 - Bound parallel Add and Fetch reads by `max_requests`, honor serial Operations and preserve deterministic output.
